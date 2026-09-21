@@ -61,7 +61,6 @@ SUSPICIOUS_ACTIONS: Set[str] = {
     "Gun",
     "Hit",
     "Kick",
-    "LyingDown",
     "Run",
     "Struggle",
     "Throw",
@@ -73,6 +72,7 @@ NORMAL_ACTIONS: Set[str] = {
     "Sit",
     "Stand",
     "Sneak",
+    "LyingDown",
 }
 
 
@@ -134,7 +134,7 @@ ACTION_SMOOTHING_WINDOW = 5  # Number of predictions to smooth over
 ACTION_SMOOTHING_MIN = 3     # Minimum count before switching prediction
 
 # Webcam action inference interval (run action model every N frames)
-WEBCAM_ACTION_INTERVAL = 5  # Run action model every 5 frames for real-time performance
+WEBCAM_ACTION_INTERVAL = 6  # Run action model every 6 frames for real-time performance
 
 # Rolling buffer size for webcam action recognition
 WEBCAM_BUFFER_SIZE = NUM_FRAMES  # Keep NUM_FRAMES in the buffer

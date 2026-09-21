@@ -10,9 +10,9 @@ from pathlib import Path
 # ── Project Root ───────────────────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
-# ── BoT-SORT Tracking ─────────────────────────────────────────────────────
+# ── Tracking ──────────────────────────────────────────────────────────────
 # Which tracker YAML to use (ultralytics ships both bytetrack.yaml and botsort.yaml)
-TRACKER_CONFIG = "botsort.yaml"
+TRACKER_CONFIG = "bytetrack.yaml"
 
 # Minimum detection confidence to feed into the tracker
 TRACK_MIN_CONFIDENCE = 0.5

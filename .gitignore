@@ -4,9 +4,10 @@ __pycache__/
 *$py.class
 *.egg-info/
 *.egg
-dist/
+/dist/
 build/
 *.whl
+!frontend/dist/
 
 # ── Virtual Environment ───────────────────────────────────────────────
 venv/
@@ -30,6 +31,9 @@ yolov8m.pt
 *.engine
 *.onnx
 
+# ── External Dependencies (cloned separately) ───────────────────────
+external/
+
 # ── Dataset (too large for git — download separately) ────────────────
 archive/
 
@@ -44,12 +48,28 @@ models/action_model/latest_checkpoint.pt
 # ── Training Results (generated locally) ─────────────────────────────
 results/
 
+# ── Environment secrets ───────────────────────────────────────────────
+.env
+
+# ── Incident evidence (generated locally) ──────────────────────────────
+incidents/
+
 # ── Runtime Logs ──────────────────────────────────────────────────────
 logs/
 
 # ── InsightFace Model Cache ──────────────────────────────────────────
 .insightface/
 ~/.insightface/
+
+# ── Frontend ─────────────────────────────────────────────────────────────
+node_modules/
+frontend/node_modules/
+.npm/
+
+# ── Local SQLite Database & Storage ──────────────────────────────────────
+data/*.db
+data/*.db-shm
+data/*.db-wal
 
 # ── OS / Misc ────────────────────────────────────────────────────────
 *.log

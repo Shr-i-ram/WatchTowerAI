@@ -4,7 +4,10 @@ An AI-based employee monitoring proof of concept built for L&T's CCTV surveillan
 
 **Stage 1**: Real-time person detection + face-based identity recognition  
 **Stage 2**: Scene-level action recognition (13 actions → NORMAL/SUSPICIOUS classification)  
-**Stage 3**: BoT-SORT person tracking, entry/exit monitoring & activity logging
+**Stage 3**: BoT-SORT person tracking, entry/exit monitoring & activity logging  
+**Stage 4**: Prompt-free object identification (YOLOE) & object suspicion alerts  
+**Stage 5**: Spatial estimation — distance & size for detected people/objects (UniDepth V2)  
+**Stage 6**: Incident reporting, video evidence & email notification for suspicious objects
 
 ---
 
@@ -17,12 +20,15 @@ An AI-based employee monitoring proof of concept built for L&T's CCTV surveillan
 5. [Stage 1: Person Identification](#stage-1-person-identification)
 6. [Stage 2: Action Recognition](#stage-2-action-recognition)
 7. [Stage 3: Person Tracking & Monitoring](#stage-3-person-tracking--monitoring)
-8. [Configuration](#configuration)
-9. [Pipeline Explained](#pipeline-explained)
-10. [Monitoring Logs](#monitoring-logs)
-11. [Known Limitations](#known-limitations)
-12. [Project Structure](#project-structure)
-13. [Roadmap](#roadmap)
+8. [Stage 4: Object Identification & Suspicion](#stage-4-object-identification--suspicion)
+9. [Configuration](#configuration)
+9.5. [Stage 5: Spatial Estimation](#stage-5-spatial-estimation-unidepth-v2)
+9.6. [Stage 6: Incident Reporting & Email](#stage-6-incident-reporting--email-notification)
+10. [Pipeline Explained](#pipeline-explained)
+11. [Monitoring Logs](#monitoring-logs)
+12. [Known Limitations](#known-limitations)
+13. [Project Structure](#project-structure)
+14. [Roadmap](#roadmap)
 
 ---
 
@@ -31,27 +37,23 @@ An AI-based employee monitoring proof of concept built for L&T's CCTV surveillan
 ```
                          LIVE WEBCAM
                               │
-                              ▼
-                    ┌─────────────────┐
-                    │   YOLO11m       │  Person detection
-                    │   + BoT-SORT    │  + Persistent tracking
-                    └────────┬────────┘
-                             │
-              ┌──────────────┼──────────────────┐
-              │              │                  │
-              ▼              ▼                  ▼
-      STAGE 1: IDENTITY   STAGE 2: ACTION    STAGE 3: SESSION
-              │                   │                  │
-     YOLO → Face Detection  Rolling Buffer     SessionManager
-            → ArcFace             │                  │
-            → Gallery             ▼                  ▼
-              │            VideoMAE Model      Entry / Exit
-              ▼                   │            Identity Lock
-       Known / Unknown           ▼            Activity Timeline
-                            Scene Action            │
-                               │                    ▼
-                               ▼            Monitoring Logger
-                         NORMAL / SUSPICIOUS  (structured JSON)
+          ┌───────────────────┼───────────────────┐
+          ▼                   ▼                   ▼
+  STAGE 1+3: PERSON     STAGE 2: ACTION      STAGE 4: OBJECT
+  Detection + Tracking   Classification      Identification
+          │                   │                   │
+  YOLO11m + BoT-SORT    Rolling Buffer      YOLOE-26L-Seg-PF
+          │                   │              (Prompt-Free)
+  SCRFD + ArcFace            ▼                   │
+          │            VideoMAE Model         4585-class vocab
+  Identity Gallery           │                   │
+          │                  ▼                   ▼
+  Session Manager       Scene Action       Object Labels
+  Activity Timeline          │              + Bounding Boxes
+          │                  ▼                   │
+          ▼           NORMAL / SUSPICIOUS        ▼
+  Monitoring Logs                        OBJECT SUSPICIOUS
+  (structured JSON)                         ALERT
 ```
 
 ### Stage 3 — Session Lifecycle
@@ -212,6 +214,224 @@ python test_action.py --video path/to/video.mp4
 
 ---
 
+## Stage 4: Object Identification & Suspicion
+
+### Overview
+
+Stage 4 adds an independent object-identification stream using **YOLOE-26L-Seg-PF** in prompt-free mode. The model detects objects from its complete built-in vocabulary (4585 classes) without any custom prompts or class restrictions.
+
+### How It Works
+
+1. **YOLOE Prompt-Free Detection**: The model runs on every Nth webcam frame and detects all objects it recognizes from its full vocabulary — no `set_classes()` or custom prompts.
+
+2. **Suspicious Object Checking**: Every detected label is checked against a centralized `SUSPICIOUS_OBJECTS` list (defined in `src/object_detection/config.py`).
+
+3. **Temporal Confirmation**: A suspicious object must appear consistently across at least 3 of the last 5 inference frames before raising an **OBJECT SUSPICIOUS ALERT**. This prevents false positives from single-frame misdetections.
+
+4. **Independent Signals**: Action suspicion (Stage 2) and object suspicion (Stage 4) are displayed independently — both can be active simultaneously.
+
+### Suspicious Objects List
+
+The following labels trigger an OBJECT SUSPICIOUS ALERT (defined in `src/object_detection/config.py`):
+
+**Firearms**: gun, handgun, machine gun, rifle, shotgun  
+**Bladed weapons**: knife, kitchen knife, steak knife, machete, dagger, sword, spear, razor blade, blade, razor  
+**General threats**: weapon, bomb, bullet  
+**Tools**: scissors, shears, hammer, mallet, handsaw, saw, crowbar  
+**Medical/restraint**: syringe, handcuff  
+**Hazards**: fire, flame, explosion, firecracker, firework, fuel, smoke, chemical compound
+
+### Display
+
+The display shows both signals independently:
+
+```
+┌──────────────────────────────────────────────┐
+│  FPS: 28.4  |  Persons: 2                   │
+│                                              │
+│  ┌────────────────┐   ┌──────────────────┐  │
+│  │  Shriram       │   │ OBJECT SUSPICIOUS │  │
+│  │  Track #7      │   │ ALERT: Knife     │  │
+│  └────────────────┘   └──────────────────┘  │
+│                                              │
+│  ACTION STATUS: NORMAL     SCENE ACTION: WALK│
+│  OBJECT STATUS: SUSPICIOUS  Confidence: 91% │
+│  Active Tracks: 1                            │
+└──────────────────────────────────────────────┘
+```
+
+### Configuration
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `YOLOE_CONFIDENCE_THRESHOLD` | `0.35` | Minimum detection confidence |
+| `OBJECT_INFERENCE_INTERVAL` | `3` | Run YOLOE every N frames |
+| `OBJECT_ALERT_CONFIRM_FRAMES` | `3` | Frames needed to confirm alert |
+| `OBJECT_ALERT_HISTORY_SIZE` | `5` | Sliding window for confirmation |
+
+Edit `src/object_detection/config.py` to adjust these values.
+
+### Running
+
+Stage 4 is automatically loaded by the main webcam demo:
+
+```bash
+python scripts/webcam_demo.py
+```
+
+If YOLOE cannot be loaded, the demo continues without object detection and prints a warning.
+
+---
+
+## Stage 5: Spatial Estimation (UniDepth V2)
+
+### Overview
+
+Stage 5 adds **distance and physical size estimation** for all detected people and objects using **UniDepth V2**, a monocular metric depth estimation model. This gives the system spatial awareness — knowing not just who and what is in the scene, but how far away they are and how large they appear.
+
+### How It Works
+
+1. **UniDepth V2** runs on selected webcam frames and produces a full metric depth map plus predicted camera intrinsics.
+
+2. **One depth map per inference frame** — all detected people and objects share the same depth map (efficient).
+
+3. For each detected entity:
+   - **Distance**: Median depth of valid pixels in the entity's region (uses segmentation masks for YOLOE objects when available).
+   - **Size**: Pixel dimensions × depth / focal length (pinhole camera model).
+
+4. Results are displayed as estimates:
+   ```
+   Distance: ~2.4 m
+   Size: ~0.52m x 1.73m
+   ```
+
+### Architecture
+
+```
+Webcam Frame
+     │
+     ├──→ Existing YOLO / YOLOE Detection ──→ Bounding Boxes + Labels
+     │
+     └──→ UniDepth V2 ──→ Depth Map + Intrinsics
+               │
+               ├──→ Person A: distance + size
+               ├──→ Person B: distance + size
+               └──→ Object: distance + size
+```
+
+### Configuration
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `UNIDEPTH_MODEL` | `lpiccinelli/unidepth-v2-vitl14` | HuggingFace model ID |
+| `SPATIAL_INFERENCE_INTERVAL` | `5` | Run depth estimation every N frames |
+| `SPATIAL_FOR_PERSONS` | `True` | Estimate distance/size for tracked people |
+| `SPATIAL_FOR_OBJECTS` | `True` | Estimate distance/size for YOLOE objects |
+
+Edit `src/spatial/config.py` to adjust these values.
+
+### Important Notes
+
+- **Estimates only** — all distance and size values are AI-based estimates from monocular RGB imagery, not precision measurements.
+- **Spatial info is independent** of action and object suspicion logic.
+- **UniDepth V2** produces metric depth (metres), not relative depth.
+- Model loads once at startup and runs on GPU when available.
+
+### Installation
+
+UniDepth V2 is installed from a local clone:
+
+```bash
+cd external/unidepth
+pip install -e .
+```
+
+This is handled automatically if the `external/unidepth/` directory exists.
+
+---
+
+## Stage 6: Incident Reporting & Email Notification
+
+### Overview
+
+Stage 6 adds an automated incident reporting pipeline for confirmed suspicious-object detections. When the existing object-suspicion system (Stage 4) confirms a suspicious object, the system:
+
+1. **Records footage** — a rolling video buffer preserves footage before, during, and after the event.
+2. **Tracks the event** — the incident lifecycle manages start, continuation, and graceful finalization with a configurable grace period.
+3. **Generates evidence** — produces an MP4 clip with annotated frames showing what was detected.
+4. **Identifies individuals** — records recognized people observed during the event (without falsely attributing the object to them).
+5. **Writes a summary** — a factual, template-based incident paragraph.
+6. **Sends an email** — delivers the incident report with video attachment via the Resend API.
+
+### Trigger Flow
+
+```
+YOLOE detects suspicious object
+          ↓
+Temporal confirmation (Stage 4)
+          ↓
+OBJECT SUSPICIOUS EVENT STARTS
+          ↓
+Collect footage + metadata
+          ↓
+Grace period after detections stop
+          ↓
+EVENT FINALIZED
+          ↓
+Generate clip + summary
+          ↓
+Send one email with evidence
+```
+
+Only **object-based suspicion** triggers incident reporting at this stage. Action-based suspicion does not generate emails.
+
+### Email Configuration
+
+Create a `.env` file in the project root:
+
+```bash
+RESEND_API_KEY=your_api_key_here
+INCIDENT_EMAIL_RECIPIENT=shriramng2016@gmail.com
+INCIDENT_EMAIL_SENDER=onboard@resend.dev
+```
+
+The `.env` file is gitignored and must not be committed.
+
+A `.env.example` template is provided for reference.
+
+### Incident Evidence
+
+All incident data is saved to the `incidents/` directory:
+
+```
+incidents/
+├── INC-20260831-143210-001.json    # Incident metadata report
+├── INC-20260831-143210-001.mp4    # Video evidence clip
+├── INC-20260831-144503-002.json
+└── INC-20260831-144503-002.mp4
+```
+
+### Configuration
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `VIDEO_BUFFER_SECONDS` | `15` | Seconds of rolling footage kept in memory |
+| `EVENT_GRACE_PERIOD_SECONDS` | `5` | Seconds after last detection before event ends |
+| `PRE_EVENT_PADDING_SECONDS` | `3` | Extra seconds of footage before event start |
+| `POST_EVENT_PADDING_SECONDS` | `3` | Extra seconds of footage after event end |
+| `MAX_ATTACHMENT_BYTES` | `4 MB` | Max email attachment size |
+
+Edit `src/incident/config.py` to adjust these values.
+
+### Important Notes
+
+- **One email per event** — a continuous suspicious-object episode produces exactly one incident report and one email.
+- **No false attribution** — individuals are described as "observed during the event", not as responsible for the suspicious object.
+- **Graceful failure** — if email delivery fails, the incident report and video are still saved locally.
+- **Non-blocking** — video generation and email sending do not freeze the live webcam feed.
+
+---
+
 ## Stage 3: Person Tracking & Monitoring
 
 ### How It Works
@@ -293,6 +513,49 @@ Each completed session is saved with the following information:
 
 ---
 
+## Experimental: R3D-18 UCF101 Webcam Demo
+
+An independent action-recognition experiment using a pretrained R3D-18 model trained on UCF101. This runs separately from the main Stage 1/2/3 pipeline.
+
+### External Dependency
+
+The demo uses the [human-action-classification](https://github.com/dronefreak/human-action-classification) repository, cloned into `external/human-action-classification/` and installed in editable mode. The model is loaded from HuggingFace: [dronefreak/r3d-18-ucf101](https://huggingface.co/dronefreak/r3d-18-ucf101).
+
+### Running
+
+```bash
+python webcam_r3d_demo.py                          # opens file picker
+python webcam_r3d_demo.py --video path/to/video.mp4  # specific video
+python webcam_r3d_demo.py --no-gpu                   # force CPU
+```
+
+The demo also falls back to webcam if no video is selected.
+
+### NORMAL / SUSPICIOUS Rule
+
+The following UCF101 actions are classified as **NORMAL**:
+
+WalkingWithDog, TaiChi, Typing, Knitting, PlayingCello, PlayingDaf, PlayingDhol, PlayingFlute, PlayingGuitar, PlayingPiano, PlayingSitar, PlayingTabla, PlayingViolin, ShavingBeard, BrushingTeeth, ApplyEyeMakeup, ApplyLipstick, BlowDryHair, BlowingCandles, Haircut, HeadMassage, Mixing, MoppingFloor, WritingOnBoard, Billiards, Drumming, Archery, FrisbeeCatch, JugglingBalls, SalsaSpin, TableTennisShot, MilitaryParade, YoYo, PizzaTossing
+
+**Every other UCF101 action** is classified as **SUSPICIOUS**.
+
+### Display
+
+```
+┌────────────────────────────────────────────┐
+│  R3D-18 — UCF101                          │
+│                                            │
+│  ACTION: WalkingWithDog                    │
+│  CONFIDENCE: 87.4%                         │
+│  STATUS: NORMAL                            │
+│                              FPS: 24.3     │
+└────────────────────────────────────────────┘
+```
+
+This experiment does **not** replace or modify the existing Stage 2 action-recognition system.
+
+---
+
 ## Configuration
 
 ### Stage 3 Configuration (in `src/monitoring/config.py`)
@@ -350,6 +613,19 @@ Each application run creates a new file. Multiple runs produce multiple log file
 - Temporary tracker ID switches may occur with heavy occlusion
 - Scene activities recorded during a person's presence do NOT imply the person performed those actions
 
+### Stage 4
+- Object detection is independent of person tracking — objects are not associated with individual people
+- The suspicious-object list is a prototype heuristic, not a real security policy
+- Prompt-free mode may produce unexpected labels from the model's 4585-class vocabulary
+- YOLOE inference adds GPU load; reduce `OBJECT_INFERENCE_INTERVAL` if FPS drops
+
+### Stage 6
+- Only object-based suspicion triggers incident reporting (action suspicion is ignored for emails)
+- Email delivery requires valid Resend API key and sender domain verification
+- Incident clips are kept short for email attachment limits (~4 MB max)
+- Individuals are described as "observed during the event", not attributed as responsible
+- Template-based summaries — no LLM-generated natural language
+
 ---
 
 ## Project Structure
@@ -358,6 +634,8 @@ Each application run creates a new file. Multiple runs produce multiple log file
 lnt-cctv-ai/
 ├── archive/                          # Kaggle action recognition dataset
 ├── data/identities/                  # Stage 1: Enrollment photographs
+├── external/                         # External dependencies (gitignored)
+│   └── human-action-classification/  # R3D-18 UCF101 repo (auto-cloned)
 ├── logs/                             # Stage 3: Monitoring session logs
 ├── models/
 │   ├── face_gallery/                 # Stage 1: Generated gallery
@@ -365,10 +643,26 @@ lnt-cctv-ai/
 ├── results/                          # Stage 2: Training evaluation results
 ├── src/
 │   ├── detection/person_detector.py  # YOLO11m person detection
-│   ├── face/                         # SCRFD + ArcFace + Gallery
-│   ├── action/                       # Stage 2: Action recognition
-│   ├── tracking/tracker.py           # Stage 3: BoT-SORT tracker wrapper
-│   ├── monitoring/                   # Stage 3: Session + Activity + Logger
+│   ├── face/                         # SCRFD + ArcFace + Gallery    │   ├── action/                       # Stage 2: Action recognition
+    │   ├── tracking/tracker.py           # Stage 3: BoT-SORT tracker wrapper
+    │   ├── monitoring/                   # Stage 3: Session + Activity + Logger
+│   ├── object_detection/             # Stage 4: YOLOE object detection
+│   │   ├── config.py                 # Suspicious objects + thresholds
+│   │   ├── detector.py               # YOLOE prompt-free detector
+│   │   ├── alert.py                  # Temporal confirmation state
+│   │   └── visualization.py          # Object boxes + alert overlay
+│   ├── spatial/                      # Stage 5: UniDepth V2 spatial estimation
+│   │   ├── config.py                 # Spatial estimation settings
+│   │   ├── depth_estimator.py        # UniDepth V2 model wrapper
+│   │   ├── size_calculator.py        # Pinhole camera size estimation
+│   │   └── visualization.py          # Distance/size overlay drawing
+│   ├── incident/                     # Stage 6: Incident reporting & email
+│   │   ├── config.py                 # Incident settings + paths
+│   │   ├── event.py                  # IncidentEvent lifecycle manager
+│   │   ├── video_buffer.py           # Rolling video buffer
+│   │   ├── clip_generator.py         # MP4 incident clip generation
+│   │   ├── summary.py                # Incident summary generator
+│   │   └── email_notifier.py         # Resend email delivery
 │   │   ├── config.py                 # Stage 3 configuration
 │   │   ├── session.py                # Person session lifecycle
 │   │   ├── activity_timeline.py      # Action timeline per person
@@ -377,9 +671,14 @@ lnt-cctv-ai/
 │   └── visualization/overlay.py      # Bounding boxes + labels
 ├── scripts/
 │   ├── build_gallery.py              # Stage 1: Build identity gallery
-│   └── webcam_demo.py                # Integrated demo (Stage 1+2+3)
+│   ├── webcam_demo.py                # Integrated demo (Stage 1+2+3)
+│   ├── video_demo.py                 # Video file demo with full pipeline
+│   └── webcam_r3d_demo.py            # Experimental R3D-18 UCF101 demo
+├── incidents/                        # Stage 6: Incident clips + reports
 ├── train_action.py                   # Stage 2: Train action recognition
 ├── test_action.py                    # Stage 2: Offline action test
+├── .env.example                      # Email config template
+├── .env                              # Email config (gitignored)
 └── requirements.txt
 ```
 
@@ -409,13 +708,98 @@ lnt-cctv-ai/
 - Structured JSON monitoring logs
 - Graceful shutdown with session finalization
 
-### Stage 4 (Planned)
+### Stage 4 (Complete) ✅
+- YOLOE-26L-Seg-PF prompt-free object detection (4585 classes)
+- Centralized suspicious-object list (35 labels)
+- Temporal confirmation for alerts
+- Independent object suspicion display
+- Coexists with existing action-based suspicion
+
+### Stage 5 (Complete) ✅
+- UniDepth V2 metric depth estimation
+- Distance estimation for tracked people and YOLOE objects
+- Physical size estimation using pinhole camera model
+- Segmentation-mask-based depth for objects
+- Configurable inference interval
+- Independent of action/object suspicion logic
+
+### Stage 6 (Complete) ✅
+- Suspicious-object incident event lifecycle with grace period
+- Rolling video buffer (pre/during/post event footage)
+- Annotated MP4 incident clip generation
+- Factual incident summary generation (template-based)
+- Individual identification during events (no false attribution)
+- Resend email delivery with video attachment
+- Configurable recipient via .env file
+- Local incident reports saved as JSON
+- Non-blocking: email/clip generation doesn't freeze webcam
+
+### Stage 7 (Planned)
 - Person ReID across camera views
 - Multi-camera identity association
 - Per-person action recognition
 - Employee database integration
 
-### Stage 5 (Future)
-- Alert and notification system
-- Web dashboard for monitoring
-- Cloud deployment and scaling
+### Stage 8 (Complete) ✅
+- **Web Dashboard & REST API**: Enterprise FastAPI monitoring backend (`src/backend/`) and modern React dashboard (`frontend/`)
+- **Live Video Streaming**: Low-latency browser MJPEG streaming (`/api/stream/video`) with telemetry HUD
+- **Real-Time Telemetry**: WebSocket broadcasting at `/ws/live` for persons, objects, spatial estimates, actions, and threat alerts
+- **Persistent Incident Database**: SQLite database at `data/cctv_monitoring.db` with auto-sync of past incident reports
+- **Interactive Incident Timeline**: Chronological event history with multi-field filtering (object, person, status, date) and detail modal
+- **Evidence Review & Player**: HTML5 video player with HTTP 206 byte-range seeking, playback speeds (0.5x–2x), and MP4 download
+- **System Health Monitoring**: Live operational metrics for CUDA GPU memory, CPU, RAM, stream FPS, inference latency, and model matrix
+
+---
+
+## Running the System
+
+You have two independent ways to run the monitoring system:
+
+### 1. New Web Dashboard (Recommended)
+
+Start the FastAPI backend and serve the modern web dashboard:
+
+```bash
+python app.py
+```
+
+Access the dashboard in any browser:
+- **Web Dashboard**: [http://localhost:8000](http://localhost:8000)
+- **Interactive API Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
+- **System Health JSON**: [http://localhost:8000/api/health](http://localhost:8000/api/health)
+
+Optional CLI flags:
+```bash
+python app.py --port 8080 --host 0.0.0.0 --auto-start
+```
+
+For frontend UI development with hot reloading:
+```bash
+cd frontend
+npm run dev
+```
+
+### 2. Original Standalone OpenCV Application
+
+The original OpenCV desktop application is fully preserved and remains runnable via:
+
+```bash
+python webcam_demo.py
+# or
+python scripts/webcam_demo.py
+```
+
+Press `q` to quit, `r` to reload the identity gallery.
+
+---
+
+## Data & Storage Locations
+
+| Item | Path | Description |
+|------|------|-------------|
+| **Incident Database** | `data/cctv_monitoring.db` | Persistent SQLite database storing all incidents, metadata, and reviews |
+| **Evidence Clips** | `incidents/*.mp4` | Recorded MP4 video clips captured during confirmed suspicious events |
+| **Incident Reports** | `incidents/*.json` | Structured JSON metadata reports for each incident |
+| **Monitoring Logs** | `logs/monitoring_sessions_*.json` | Stage 3 person session logs |
+| **Face Gallery** | `models/face_gallery/` | Enrolled face identity embeddings and identities |
+| **Action Model** | `models/action_model/` | Trained VideoMAE action recognition weights |

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-L&T CCTV AI - Integrated Webcam Demo (Stage 1 + 2 + 3)
+L&T CCTV AI - Integrated Webcam Demo (Stage 1 + 2 + 3 + 4)
 
 Real-time webcam feed with:
   Stage 1: Person detection + face-based identity recognition
   Stage 2: Scene-level action recognition (13 actions → NORMAL/SUSPICIOUS)
   Stage 3: BoT-SORT person tracking, entry/exit monitoring & activity logging
+  Stage 4: Prompt-free object identification (YOLOE) & object suspicion alerts
 
 Usage:
     python scripts/webcam_demo.py
@@ -74,7 +75,37 @@ from src.monitoring.logger import MonitoringLogger
 from src.monitoring.config import (
     TRACK_MIN_CONFIDENCE,
     IDENTITY_REFRESH_INTERVAL,
+    TRACKER_CONFIG,
 )
+
+# ── Stage 4: Prompt-free Object Detection ─────────────────────────────────
+from src.object_detection.detector import ObjectDetector, DetectedObject
+from src.object_detection.alert import ObjectAlertState
+from src.object_detection.visualization import draw_object_detections, draw_object_alert
+from src.object_detection.config import (
+    YOLOE_CONFIDENCE_THRESHOLD,
+    OBJECT_INFERENCE_INTERVAL,
+    OBJECT_DISPLAY_CONFIDENCE_THRESHOLD,
+)
+
+# ── Stage 5: Spatial Estimation (UniDepth V2) ─────────────────────────────
+from src.spatial.depth_estimator import UniDepthEstimator
+from src.spatial.size_calculator import SpatialCalculator
+from src.spatial.visualization import draw_spatial_info
+from src.spatial.config import (
+    UNIDEPTH_MODEL,
+    SPATIAL_INFERENCE_INTERVAL,
+    SPATIAL_FOR_PERSONS,
+    SPATIAL_FOR_OBJECTS,
+)
+
+# ── Stage 6: Incident Reporting & Email Notification ───────────────────────
+from src.incident.event import IncidentManager
+from src.incident.video_buffer import RollingVideoBuffer
+from src.incident.clip_generator import IncidentClipGenerator
+from src.incident.summary import IncidentSummaryGenerator
+from src.incident.email_notifier import IncidentEmailNotifier
+from src.incident.config import INCIDENTS_DIR
 
 # ── Configuration ──────────────────────────────────────────────────────────
 
@@ -130,6 +161,9 @@ def print_banner():
     print("  Stage 1: Person Identification")
     print("  Stage 2: Scene-Level Action Recognition")
     print("  Stage 3: Person Tracking & Monitoring")
+    print("  Stage 4: Object Identification & Suspicion Alerts")
+    print("  Stage 5: Spatial Estimation (UniDepth V2)")
+    print("  Stage 6: Incident Reporting & Email Notification")
     print("=" * 65)
     print()
 
@@ -138,19 +172,20 @@ def draw_bottom_panel(
     frame: np.ndarray,
     action: str,
     confidence: float,
-    status: str,
+    action_status: str,
+    object_status: str,
     fps: float,
     num_persons: int,
     num_active_sessions: int,
 ) -> np.ndarray:
     """
-    Draw the combined Stage 2 + Stage 3 information panel at the bottom.
+    Draw the combined Stage 2 + 3 + 4 information panel at the bottom.
     """
     overlay = frame.copy()
     h, w = overlay.shape[:2]
 
     # ── Action info panel (bottom-left) ────────────────────────────────────
-    panel_h = 140
+    panel_h = 160
     panel_w = 420
     panel_x = 10
     panel_y = h - panel_h - 10
@@ -177,17 +212,23 @@ def draw_bottom_panel(
         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1, cv2.LINE_AA,
     )
 
-    # Status
-    status_color = (0, 0, 255) if status == "SUSPICIOUS" else (0, 200, 0)
-    status_text = f"STATUS: {status}"
+    # Action status
+    action_status_color = (0, 0, 255) if action_status == "SUSPICIOUS" else (0, 200, 0)
     cv2.putText(
-        overlay, status_text, (panel_x + 10, panel_y + 96),
-        cv2.FONT_HERSHEY_SIMPLEX, 0.7, status_color, 2, cv2.LINE_AA,
+        overlay, f"ACTION STATUS: {action_status}", (panel_x + 10, panel_y + 96),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.55, action_status_color, 2, cv2.LINE_AA,
+    )
+
+    # Object status (Stage 4)
+    obj_status_color = (0, 0, 255) if object_status == "SUSPICIOUS" else (0, 200, 0)
+    cv2.putText(
+        overlay, f"OBJECT STATUS: {object_status}", (panel_x + 10, panel_y + 118),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.55, obj_status_color, 2, cv2.LINE_AA,
     )
 
     # Active sessions
     cv2.putText(
-        overlay, f"Active Tracks: {num_active_sessions}", (panel_x + 10, panel_y + 120),
+        overlay, f"Active Tracks: {num_active_sessions}", (panel_x + 10, panel_y + 140),
         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1, cv2.LINE_AA,
     )
 
@@ -287,6 +328,35 @@ def render_tracked_persons(
     return overlay
 
 
+def _process_finalized_event(
+    event, recording, clip_generator, summary_generator,
+    email_notifier, incident_mgr,
+):
+    """Process a finalized incident event: generate clip, summary, email."""
+    try:
+        # Generate video clip
+        video_path = clip_generator.generate(event.event_id, recording)
+        event.video_clip_path = video_path
+
+        # Generate summary
+        summary = summary_generator.generate(event)
+        event.summary_text = summary
+
+        # Save report locally
+        incident_mgr.save_event_report(event, INCIDENTS_DIR)
+
+        # Send email (non-blocking — failures are logged, not fatal)
+        if email_notifier.is_configured:
+            email_notifier.send_incident_email(event, summary, video_path)
+        else:
+            logger.info("[INCIDENT] Email not configured — report saved locally only.")
+
+        print(f"  [INCIDENT] {event.event_id}: {event.suspicious_labels} — report saved")
+
+    except Exception as e:
+        logger.error(f"[INCIDENT] Failed to process event {event.event_id}: {e}")
+
+
 def main():
     """Main integrated webcam inference loop."""
     print_banner()
@@ -349,6 +419,45 @@ def main():
         print("  Continuing with Stage 1 + Stage 3 only.")
         stage2_loaded = False
 
+    # ── Load YOLOE Object Detector (Stage 4) ──────────────────────────────
+    print("[Stage 4] Loading YOLOE prompt-free object detector...")
+    object_detector = ObjectDetector(
+        confidence_threshold=YOLOE_CONFIDENCE_THRESHOLD,
+    )
+    try:
+        object_detector.load()
+        stage4_loaded = True
+        print(f"  YOLOE loaded on: {object_detector.device}")
+    except Exception as e:
+        print(f"  WARNING: Could not load YOLOE model: {e}")
+        print("  Continuing without object detection.")
+        stage4_loaded = False
+
+    # ── Load UniDepth V2 (Stage 5) ─────────────────────────────────────────
+    print("[Stage 5] Loading UniDepth V2 spatial estimator...")
+    try:
+        depth_estimator = UniDepthEstimator(model_name=UNIDEPTH_MODEL)
+        size_calculator = SpatialCalculator()
+        stage5_loaded = True
+        print(f"  Spatial estimation model: {UNIDEPTH_MODEL}")
+    except Exception as e:
+        print(f"  WARNING: Could not load UniDepth V2: {e}")
+        print("  Continuing without spatial estimation.")
+        stage5_loaded = False
+
+    # ── Initialize Incident Reporting (Stage 6) ─────────────────────────
+    print("[Stage 6] Initializing incident reporting system...")
+    incident_mgr = IncidentManager()
+    video_buffer = RollingVideoBuffer()
+    clip_generator = IncidentClipGenerator()
+    summary_generator = IncidentSummaryGenerator()
+    email_notifier = IncidentEmailNotifier()
+    stage6_loaded = email_notifier.is_configured
+    if stage6_loaded:
+        print(f"  Email configured: {email_notifier.recipient}")
+    else:
+        print("  WARNING: Email not configured — incidents logged locally only.")
+    print(f"  Incidents dir: {INCIDENTS_DIR}")
     print()
 
     # ── Configuration Summary ──────────────────────────────────────────────
@@ -359,6 +468,12 @@ def main():
     if stage2_loaded:
         print(f"  Action interval:    every {WEBCAM_ACTION_INTERVAL} frames")
         print(f"  Action buffer:      {WEBCAM_BUFFER_SIZE} frames")
+    if stage4_loaded:
+        print(f"  Object interval:    every {OBJECT_INFERENCE_INTERVAL} frames")
+        print(f"  Object conf:        {YOLOE_CONFIDENCE_THRESHOLD}")
+    if stage5_loaded:
+        print(f"  Spatial interval:   every {SPATIAL_INFERENCE_INTERVAL} frames")
+        print(f"  Spatial model:      {UNIDEPTH_MODEL}")
     print()
 
     # ── Initialize Webcam ──────────────────────────────────────────────────
@@ -397,6 +512,24 @@ def main():
         current_action_conf = 0.0
         current_action_status = "NORMAL"
 
+    # Stage 4: Object detection state
+    if stage4_loaded:
+        object_alert_state = ObjectAlertState()
+        current_object_detections: list[DetectedObject] = []
+        current_object_status = "NORMAL"
+
+    # Stage 5: cached depth data (updated periodically)
+    if stage5_loaded:
+        cached_depth_map = None
+        cached_intrinsics = None
+        spatial_frame_counter = 0
+        # Per-track distance/size caches
+        track_spatial_info: dict[int, tuple] = {}  # tid -> (distance, size)
+        object_spatial_info: dict[int, tuple] = {}  # det_idx -> (distance, size)
+
+    # Stage 6: Incident reporting state
+    pending_incident_event: Optional[IncidentEvent] = None
+
     print()
     print("Starting integrated demo. Press 'q' to quit, 'r' to reload gallery.")
     print()
@@ -420,7 +553,7 @@ def main():
             results = person_detector.model.track(
                 source=frame,
                 persist=True,
-                tracker="botsort.yaml",
+                tracker=TRACKER_CONFIG,
                 conf=YOLO_CONFIDENCE,
                 iou=YOLO_IOU,
                 classes=[0],  # person class only
@@ -458,7 +591,21 @@ def main():
                 if tid < 0:
                     continue
 
-                # Detect face within this person's bounding box
+                # Check if we should refresh/evaluate identity for this track
+                should_refresh = (
+                    tid not in last_refresh
+                    or (frame_count - last_refresh[tid]) >= IDENTITY_REFRESH_INTERVAL
+                    or tid not in cached_matches
+                )
+
+                # If identity is already cached and doesn't need refresh, reuse it immediately
+                if not should_refresh and tid in cached_matches:
+                    m = cached_matches[tid]
+                    track_id_to_identity[tid] = m.identity
+                    track_id_to_sim[tid] = m.similarity
+                    continue
+
+                # Only run face detection if this track needs identity evaluation
                 faces_in_person = face_detector.detect_in_region(frame, person.bbox)
                 track_faces[tid] = faces_in_person
 
@@ -473,19 +620,7 @@ def main():
                         track_id_to_sim[tid] = 0.0
                     continue
 
-                # Check if we should refresh identity
-                should_refresh = (
-                    tid not in last_refresh
-                    or (frame_count - last_refresh[tid]) >= IDENTITY_REFRESH_INTERVAL
-                    or tid not in cached_matches
-                )
-
-                if should_refresh:
-                    tracks_to_identify.append(person)
-                else:
-                    m = cached_matches[tid]
-                    track_id_to_identity[tid] = m.identity
-                    track_id_to_sim[tid] = m.similarity
+                tracks_to_identify.append(person)
 
             # Batch face recognition for tracks that need it
             if tracks_to_identify and gallery.num_embeddings > 0:
@@ -543,14 +678,136 @@ def main():
                     frames_arr = np.stack(list(action_buffer), axis=0)
                     try:
                         pred = action_recognizer.predict_video_tensor(frames_arr)
+                        pred_action = pred.action
+                        if pred_action in ("LyingDown", "Lying Down", "lying_down"):
+                            pred_action = "Sit"
                         current_action, current_action_conf = action_state.update(
-                            pred.action, pred.confidence
+                            pred_action, pred.confidence
                         )
+                        if current_action in ("LyingDown", "Lying Down", "lying_down"):
+                            current_action = "Sit"
                         current_action_status = get_status(current_action)
                     except Exception as e:
                         logger.warning(f"Action prediction failed: {e}")
 
+            # ── Stage 4: Prompt-free Object Detection ──────────────────────
+            if stage4_loaded and frame_count % OBJECT_INFERENCE_INTERVAL == 2:
+                try:
+                    current_object_detections = object_detector.detect(frame)
+
+                    # Filter to only high-confidence detections for display and processing
+                    current_object_detections = [
+                        det for det in current_object_detections
+                        if det.confidence >= OBJECT_DISPLAY_CONFIDENCE_THRESHOLD
+                    ]
+
+                    # Extract suspicious labels from this round
+                    round_suspicious = {
+                        det.label for det in current_object_detections if det.is_suspicious
+                    }
+
+                    # Update temporal confirmation
+                    confirmed = object_alert_state.update(round_suspicious)
+
+                    if confirmed:
+                        current_object_status = "SUSPICIOUS"
+                    else:
+                        current_object_status = "NORMAL"
+
+                    # ── Stage 6: Update incident manager ─────────────────
+                    # Collect confidence info for confirmed suspicious labels
+                    label_confs = {}
+                    for det in current_object_detections:
+                        if det.is_suspicious and det.label in confirmed:
+                            label_confs[det.label] = det.confidence
+
+                    # Collect observed identities from active tracks
+                    observed_ids = set()
+                    has_unknown = False
+                    for person in tracked_persons:
+                        tid = person.track_id
+                        identity = track_id_to_identity.get(tid, "UNKNOWN")
+                        if identity != "UNKNOWN":
+                            observed_ids.add(identity)
+                        else:
+                            has_unknown = True
+
+                    finalized_event = incident_mgr.update(
+                        confirmed_suspicious_labels=confirmed,
+                        frame_num=frame_count,
+                        label_confidences=label_confs if label_confs else None,
+                        observed_identities=observed_ids if observed_ids else None,
+                        has_unknown_person=has_unknown,
+                    )
+
+                    # If an event just started, begin video recording
+                    if incident_mgr.is_event_active and not video_buffer.is_recording:
+                        video_buffer.start_event()
+
+                    # If event is active, push annotated frame to recording
+                    if incident_mgr.is_event_active and video_buffer.is_recording:
+                        # We'll push the annotated frame after rendering below
+                        pass
+
+                    # If an event was just finalized, process it
+                    if finalized_event is not None:
+                        pending_incident_event = finalized_event
+                        # Begin post-event padding collection
+                        video_buffer.begin_post_event()
+
+                except Exception as e:
+                    logger.warning(f"Object detection failed: {e}")
+
+            # ── Stage 5: Spatial Estimation ─────────────────────────────────
+            if stage5_loaded and frame_count % SPATIAL_INFERENCE_INTERVAL == 4:
+                try:
+                    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    depth_result = depth_estimator.predict(frame_rgb)
+                    cached_depth_map = depth_result["depth"]
+                    cached_intrinsics = depth_result["intrinsics"]
+                    spatial_frame_counter = 0
+
+                    # Estimate distance for tracked persons
+                    track_spatial_info.clear()
+                    if SPATIAL_FOR_PERSONS:
+                        for person in tracked_persons:
+                            tid = person.track_id
+                            if tid < 0:
+                                continue
+                            dist = depth_estimator.get_distance_in_region(
+                                cached_depth_map, person.bbox
+                            )
+                            if dist is not None and cached_intrinsics is not None:
+                                size = size_calculator.estimate_size(
+                                    person.bbox, dist, cached_intrinsics
+                                )
+                                track_spatial_info[tid] = (dist, size)
+
+                    # Estimate distance for YOLOE objects
+                    object_spatial_info.clear()
+                    if SPATIAL_FOR_OBJECTS and current_object_detections:
+                        for idx, det in enumerate(current_object_detections):
+                            bbox_int = (int(det.bbox[0]), int(det.bbox[1]), int(det.bbox[2]), int(det.bbox[3]))
+                            mask_np = None
+                            if det.mask is not None and hasattr(det.mask, 'cpu'):
+                                mask_np = det.mask.cpu().numpy().astype(bool)
+                            dist = depth_estimator.get_distance_in_region(
+                                cached_depth_map, bbox_int, mask=mask_np
+                            )
+                            if dist is not None and cached_intrinsics is not None:
+                                size = size_calculator.estimate_size(
+                                    bbox_int, dist, cached_intrinsics
+                                )
+                                object_spatial_info[idx] = (dist, size)
+
+                except Exception as e:
+                    logger.warning(f"Spatial estimation failed: {e}")
+
+            if stage5_loaded:
+                spatial_frame_counter += 1
+
             # ── Render ─────────────────────────────────────────────────────
+            # Draw person bounding boxes (Stage 1 + 3)
             annotated = render_tracked_persons(
                 frame=frame,
                 tracked_persons=tracked_persons,
@@ -558,16 +815,65 @@ def main():
                 track_id_to_sim=track_id_to_sim,
             )
 
-            # Draw bottom panel (action + tracking stats)
+            # Draw YOLOE object detections (Stage 4)
+            if stage4_loaded and current_object_detections:
+                annotated = draw_object_detections(annotated, current_object_detections)
+
+            # Draw OBJECT SUSPICIOUS ALERT if confirmed (Stage 4)
+            if stage4_loaded:
+                annotated = draw_object_alert(
+                    annotated, object_alert_state.confirmed_suspicious
+                )
+
+            # Draw spatial info on persons (Stage 5)
+            if stage5_loaded and cached_depth_map is not None:
+                for person in tracked_persons:
+                    tid = person.track_id
+                    if tid in track_spatial_info:
+                        dist, size = track_spatial_info[tid]
+                        annotated = draw_spatial_info(
+                            annotated, person.bbox, distance=dist, size=size, below_box=False
+                        )
+
+                # Draw spatial info on YOLOE objects (Stage 5)
+                if current_object_detections:
+                    for idx, det in enumerate(current_object_detections):
+                        if idx in object_spatial_info:
+                            dist, size = object_spatial_info[idx]
+                            bbox_int = (int(det.bbox[0]), int(det.bbox[1]), int(det.bbox[2]), int(det.bbox[3]))
+                            annotated = draw_spatial_info(
+                                annotated, bbox_int, distance=dist, size=size, below_box=True
+                            )
+
+            # Draw bottom panel (action + object status + tracking stats)
             annotated = draw_bottom_panel(
                 annotated,
                 action=current_action if stage2_loaded else "---",
                 confidence=current_action_conf if stage2_loaded else 0.0,
-                status=current_action_status if stage2_loaded else "NORMAL",
+                action_status=current_action_status if stage2_loaded else "NORMAL",
+                object_status=current_object_status if stage4_loaded else "NORMAL",
                 fps=fps,
                 num_persons=len(tracked_persons),
                 num_active_sessions=session_mgr.active_count,
             )
+
+            # ── Stage 6: Update rolling video buffer and event recording ───
+            video_buffer.push(annotated)
+            if video_buffer.is_recording:
+                video_buffer.push_event_frame(annotated)
+
+            # Check if post-event padding is complete → process finalized event
+            if video_buffer.is_post_event_complete:
+                recording = video_buffer.finalize_event()
+                evt_to_process = pending_incident_event or (
+                    incident_mgr.completed_events[-1] if incident_mgr.completed_events else None
+                )
+                if recording is not None and evt_to_process is not None:
+                    _process_finalized_event(
+                        evt_to_process, recording, clip_generator,
+                        summary_generator, email_notifier, incident_mgr,
+                    )
+                    pending_incident_event = None
 
             # Show frame
             cv2.imshow("L&T AI Monitoring Prototype", annotated)
@@ -600,6 +906,20 @@ def main():
 
         print(f"  Sessions saved: {monitor_log.session_count}")
         print(f"  Log file: {monitor_log.log_path}")
+
+        # ── Stage 6: Finalize any active incident event on shutdown ────────
+        finalized = incident_mgr.finalize_active()
+        evt_to_process = finalized or pending_incident_event
+        if evt_to_process is not None and evt_to_process.report_path is None:
+            print(f"  Finalizing incident: {evt_to_process.event_id}")
+            recording = video_buffer.finalize_event()
+            if recording is not None:
+                _process_finalized_event(
+                    evt_to_process, recording, clip_generator,
+                    summary_generator, email_notifier, incident_mgr,
+                )
+        if incident_mgr.completed_events:
+            print(f"  Incidents recorded: {len(incident_mgr.completed_events)}")
 
         webcam.close()
         cv2.destroyAllWindows()

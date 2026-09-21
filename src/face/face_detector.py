@@ -57,6 +57,17 @@ class FaceDetector:
         Returns:
             Device string where model is loaded.
         """
+        import os
+        try:
+            import torch
+            torch_lib = os.path.join(os.path.dirname(torch.__file__), 'lib')
+            if os.path.isdir(torch_lib) and torch_lib not in os.environ.get('PATH', ''):
+                os.environ['PATH'] = torch_lib + os.pathsep + os.environ.get('PATH', '')
+            if hasattr(os, 'add_dll_directory'):
+                os.add_dll_directory(torch_lib)
+        except Exception:
+            pass
+
         import insightface
         import onnxruntime as ort
 
@@ -75,6 +86,7 @@ class FaceDetector:
         self._analysis = insightface.app.FaceAnalysis(
             name="buffalo_l",
             providers=providers,
+            allowed_modules=["detection", "recognition"],
         )
         self._analysis.prepare(ctx_id=0 if device == "cuda" else -1, det_size=self.det_size)
 
