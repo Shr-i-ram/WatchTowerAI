@@ -72,14 +72,15 @@ class RollingVideoBuffer:
         self._in_post_event: bool = False
         self._post_event_remaining: int = 0
 
-    def push(self, frame: np.ndarray):
-        """Add a frame to the rolling buffer (called every webcam frame)."""
-        self._buffer.append(BufferedFrame(frame=frame.copy(), timestamp=time.time()))
+    def push(self, frame: np.ndarray, timestamp: Optional[float] = None):
+        """Add a frame to the rolling buffer (called every frame)."""
+        ts = timestamp if timestamp is not None else time.time()
+        self._buffer.append(BufferedFrame(frame=frame.copy(), timestamp=ts))
 
         # Collect post-event frames if we're in the post-event phase
         if self._active_recording is not None and self._in_post_event and self._post_event_remaining > 0:
             self._active_recording.post_event_frames.append(
-                BufferedFrame(frame=frame.copy(), timestamp=time.time())
+                BufferedFrame(frame=frame.copy(), timestamp=ts)
             )
             self._post_event_remaining -= 1
 
@@ -98,11 +99,12 @@ class RollingVideoBuffer:
             f"[VIDEO BUFFER] Event recording started with {len(pre_frames)} pre-event frames"
         )
 
-    def push_event_frame(self, frame: np.ndarray):
+    def push_event_frame(self, frame: np.ndarray, timestamp: Optional[float] = None):
         """Add a frame during the active event."""
         if self._active_recording is not None and not self._in_post_event:
+            ts = timestamp if timestamp is not None else time.time()
             self._active_recording.event_frames.append(
-                BufferedFrame(frame=frame.copy(), timestamp=time.time())
+                BufferedFrame(frame=frame.copy(), timestamp=ts)
             )
 
     def begin_post_event(self):

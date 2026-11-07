@@ -131,6 +131,18 @@ h1, h2, h3, h4, h5 {
   border: 1px solid rgba(100, 116, 139, 0.25);
 }
 
+.badge-purple {
+  background: rgba(139, 92, 246, 0.15);
+  color: #c084fc;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+}
+
+.badge-yellow {
+  background: rgba(234, 179, 8, 0.15);
+  color: #facc15;
+  border: 1px solid rgba(234, 179, 8, 0.35);
+}
+
 /* Pulse animation for active alert */
 .pulse-indicator {
   width: 8px;

@@ -26,23 +26,35 @@ class IncidentSummaryGenerator:
 
         # ── Opening: what happened ───────────────────────────────────────
         labels_str = _format_labels(event.suspicious_labels)
-        parts.append(
-            f"A suspicious object detection event was recorded involving {labels_str}."
-        )
+        if getattr(event, "input_source", "webcam") == "uploaded_video":
+            v_name = getattr(event, "video_filename", "video")
+            parts.append(
+                f"A suspicious object detection event was recorded in uploaded video '{v_name}' involving {labels_str}."
+            )
+        else:
+            parts.append(
+                f"A suspicious object detection event was recorded involving {labels_str}."
+            )
 
         # ── Timing ───────────────────────────────────────────────────────
-        start_str = event.start_time.strftime("%H:%M:%S")
-        end_str = event.end_time.strftime("%H:%M:%S") if event.end_time else "unknown"
         duration = event.duration_seconds
-
         if duration >= 60:
             dur_str = f"approximately {int(duration // 60)} minute(s) and {int(duration % 60)} second(s)"
         else:
             dur_str = f"approximately {int(duration)} second(s)"
 
-        parts.append(
-            f"The event started at {start_str} and ended at {end_str}, lasting {dur_str}."
-        )
+        if getattr(event, "input_source", "webcam") == "uploaded_video":
+            v_start = getattr(event, "video_time_start", None) or event.start_time.strftime("%H:%M:%S")
+            v_end = getattr(event, "video_time_end", None) or (event.end_time.strftime("%H:%M:%S") if event.end_time else "end")
+            parts.append(
+                f"The event occurred at video time {v_start} to {v_end}, lasting {dur_str}."
+            )
+        else:
+            start_str = event.start_time.strftime("%H:%M:%S")
+            end_str = event.end_time.strftime("%H:%M:%S") if event.end_time else "unknown"
+            parts.append(
+                f"The event started at {start_str} and ended at {end_str}, lasting {dur_str}."
+            )
 
         # ── Confidence ───────────────────────────────────────────────────
         if event.label_confidences:

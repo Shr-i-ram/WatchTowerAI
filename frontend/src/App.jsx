@@ -12,6 +12,16 @@ export default function App() {
   const [stats, setStats] = useState(null);
   const [recentIncidents, setRecentIncidents] = useState([]);
   const [selectedIncidentForEvidence, setSelectedIncidentForEvidence] = useState(null);
+  const [selectedSource, setSelectedSource] = useState('webcam');
+
+  // Switch input source (webcam vs video) & navigate to live tab
+  const handleSelectSource = (source) => {
+    if (monitoringActive) return;
+    setSelectedSource(source);
+    if (activeTab !== 'live') {
+      setActiveTab('live');
+    }
+  };
 
   const wsRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
@@ -83,8 +93,8 @@ export default function App() {
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          if (data.type === 'INCIDENT_FINALIZED') {
-            // Refresh stats and recent incidents when an incident finalizes
+          if (data.type === 'INCIDENT_FINALIZED' || data.type === 'VIDEO_COMPLETED') {
+            // Refresh stats and recent incidents when an incident finalizes or video completes
             fetchInitialData();
           } else {
             setTelemetry(data);
@@ -112,6 +122,17 @@ export default function App() {
     };
   }, []);
 
+  // Sync selectedSource with telemetry when monitoring becomes active
+  useEffect(() => {
+    if (monitoringActive && telemetry?.input_source) {
+      if (telemetry.input_source === 'uploaded_video') {
+        setSelectedSource('video');
+      } else if (telemetry.input_source === 'webcam') {
+        setSelectedSource('webcam');
+      }
+    }
+  }, [monitoringActive, telemetry?.input_source]);
+
   return (
     <div className="app-container">
       {/* ── Top Global Navigation Header ── */}
@@ -122,6 +143,8 @@ export default function App() {
         onToggleMonitoring={handleToggleMonitoring}
         telemetry={telemetry}
         stats={stats}
+        selectedSource={selectedSource}
+        onSelectSource={handleSelectSource}
       />
 
       {/* ── Main Dynamic Viewport ── */}
@@ -133,6 +156,10 @@ export default function App() {
             onStartMonitoring={handleToggleMonitoring}
             onViewIncident={handleViewEvidence}
             recentIncidents={recentIncidents}
+            onRefreshData={fetchInitialData}
+            setActiveTab={setActiveTab}
+            selectedSource={selectedSource}
+            onSelectSource={handleSelectSource}
           />
         )}
 

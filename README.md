@@ -742,12 +742,90 @@ lnt-cctv-ai/
 
 ### Stage 8 (Complete) ✅
 - **Web Dashboard & REST API**: Enterprise FastAPI monitoring backend (`src/backend/`) and modern React dashboard (`frontend/`)
+- **Dual Input Source Architecture**: Support for both **Live Webcam** and **Uploaded Video** using the single central monitoring and multi-model inference pipeline
+- **Uploaded Video Processing**: Frame-by-frame streaming processing with play, pause, seek, and completion summary
+- **Video Time Incident Model**: Incident timestamps, evidence clips, DB records, and emails reflect video playback position (`00:03:42 → 00:03:55`) instead of wall-clock time
 - **Live Video Streaming**: Low-latency browser MJPEG streaming (`/api/stream/video`) with telemetry HUD
 - **Real-Time Telemetry**: WebSocket broadcasting at `/ws/live` for persons, objects, spatial estimates, actions, and threat alerts
-- **Persistent Incident Database**: SQLite database at `data/cctv_monitoring.db` with auto-sync of past incident reports
-- **Interactive Incident Timeline**: Chronological event history with multi-field filtering (object, person, status, date) and detail modal
-- **Evidence Review & Player**: HTML5 video player with HTTP 206 byte-range seeking, playback speeds (0.5x–2x), and MP4 download
-- **System Health Monitoring**: Live operational metrics for CUDA GPU memory, CPU, RAM, stream FPS, inference latency, and model matrix
+- **Persistent Incident Database**: SQLite database at `data/cctv_monitoring.db` with schema migration for video metadata and input source filtering
+- **Interactive Incident Timeline**: Chronological event history with multi-field filtering (source, object, person, status, date) and detail modal
+- **Evidence Review & Player**: HTML5 video player with HTTP 206 byte-range seeking, playback speeds (0.5x–2x), source badges, and MP4 download
+- **System Health Monitoring**: Live operational metrics for CUDA GPU memory, CPU, RAM, stream FPS, native video FPS vs processing FPS, and model matrix
+
+---
+
+## Input Modes: Live Webcam vs Uploaded Video
+
+The web application provides a unified monitoring architecture supporting two input sources:
+
+```
+                  ┌── Live Webcam ──────┐
+                  │                     │
+Input Selection ──┤                     ├── Central Monitoring Engine
+                  │                     │
+                  └── Uploaded Video ───┘
+                                          │
+                                          ├── YOLO11m Person Detector + BoT-SORT
+                                          ├── SCRFD + ArcFace Recognition
+                                          ├── r3d-18 Action Recognition
+                                          ├── YOLOE-26L-Seg-PF (Prompt-Free)
+                                          ├── UniDepth V2 Spatial Estimation
+                                          ├── Incident Engine & Grace Period
+                                          ├── Evidence Clip Recording (H.264)
+                                          ├── Persistent SQLite Database
+                                          └── Resend Email Notifications
+```
+
+### 1. Live Webcam Mode
+- **How to Start**: Click `Live Webcam` in the Input Source selector, then click `Start Monitoring`.
+- **Timestamp Model**: Uses real-time computer wall-clock time (UTC/local).
+- **Camera Status**: Displays `CAMERA: ONLINE` with stream FPS and capture resolution.
+
+### 2. Uploaded Video Mode
+- **How to Start**:
+  1. Click `Upload Video` in the Input Source selector.
+  2. Drag and drop a video file into the upload zone, or click `Choose Video`.
+  3. The system validates the video via OpenCV, verifies decode readability, and extracts FPS, total duration, frame count, and resolution.
+  4. Review the video metadata card and click `Start Analysis`.
+- **Supported Formats**: `.mp4`, `.avi`, `.mov`, `.mkv`.
+- **File-Size Limitations**: Up to **500 MB** per uploaded video.
+- **Where Uploaded Videos Are Stored**: `data/uploaded_videos/{file_id}_{sanitized_filename}`.
+- **Where Evidence Is Stored**: `incidents/incident_{id}.mp4` and `incidents/incident_{id}.json`.
+
+### Video Playback & Seeking Controls
+When analyzing an uploaded video:
+- **Play / Pause**: Click `Pause` or `Resume` anytime. While paused, inference halts and no duplicate incident frames are generated.
+- **Timeline Seeking**: Scrub the seek slider to jump to any point in the video. When seeking, temporal action buffers and alert confirmation states are cleanly reset to prevent false incident triggers across skipped portions of the video.
+- **Display**: The main monitoring viewport displays the **annotated processed output** with the exact same bounding boxes, identity labels, spatial distances, action classifications, and suspicion overlays as live webcam monitoring.
+
+### Video Timestamp Model
+- **Primary Event Time**: All incident timestamps, database fields (`video_time_start`, `video_time_end`), evidence labels, and dashboard displays use the video's internal timeline (e.g., `00:03:42 → 00:03:55`).
+- **Duration**: Accurately computed based on video playback seconds (`video_duration`).
+- **Wall-Clock Time**: Retained secondarily in records as `start_time` for logging when the analysis was run.
+
+### Email Notifications for Uploaded Video
+When a confirmed suspicious object incident occurs during video analysis:
+- The incident is recorded, evidence is extracted, and an alert email is dispatched via Resend.
+- The email clearly indicates:
+  - `Source: Uploaded Video`
+  - `Video File: <filename>`
+  - `Video Time: 00:03:42 – 00:03:55`
+  - `Duration: 13 seconds`
+  - `Detected Object: Knife (91.0%)`
+  - `Individuals Observed: Shriram`
+  - `Attached Video Evidence: incident_clip.mp4`
+
+### Completion Summary
+When the video reaches its end:
+- Any active incident is automatically finalized using the video's end timestamp.
+- Pending evidence clips are rendered and emails sent.
+- A summary modal appears detailing:
+  - Video filename & duration
+  - Total confirmed incidents
+  - Detected suspicious objects
+  - Observed individuals
+  - Evidence clips saved
+  - Emails sent
 
 ---
 
@@ -768,16 +846,9 @@ Access the dashboard in any browser:
 - **Interactive API Docs**: [http://localhost:8000/docs](http://localhost:8000/docs)
 - **System Health JSON**: [http://localhost:8000/api/health](http://localhost:8000/api/health)
 
-Optional CLI flags:
-```bash
-python app.py --port 8080 --host 0.0.0.0 --auto-start
-```
-
-For frontend UI development with hot reloading:
-```bash
-cd frontend
-npm run dev
-```
+Switching between sources:
+- Toggle between `Live Webcam` and `Upload Video` directly on the Live Monitor tab.
+- Filter the Incident Timeline by `All Sources`, `Live Webcam`, or `Uploaded Video`.
 
 ### 2. Original Standalone OpenCV Application
 
@@ -798,6 +869,7 @@ Press `q` to quit, `r` to reload the identity gallery.
 | Item | Path | Description |
 |------|------|-------------|
 | **Incident Database** | `data/cctv_monitoring.db` | Persistent SQLite database storing all incidents, metadata, and reviews |
+| **Uploaded Videos** | `data/uploaded_videos/` | Safely stored and sanitized user-uploaded video files |
 | **Evidence Clips** | `incidents/*.mp4` | Recorded MP4 video clips captured during confirmed suspicious events |
 | **Incident Reports** | `incidents/*.json` | Structured JSON metadata reports for each incident |
 | **Monitoring Logs** | `logs/monitoring_sessions_*.json` | Stage 3 person session logs |

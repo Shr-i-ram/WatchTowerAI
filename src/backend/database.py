@@ -38,7 +38,7 @@ class IncidentDatabase:
         return conn
 
     def _init_db(self) -> None:
-        """Create the incidents table and indices if they do not exist."""
+        """Create the incidents table and indices if they do not exist, and migrate columns."""
         with self._get_connection() as conn:
             conn.execute(
                 """
@@ -60,10 +60,32 @@ class IncidentDatabase:
                     summary_text TEXT,
                     email_status TEXT DEFAULT 'NOT_ATTEMPTED', -- SENT, FAILED, LOCAL_ONLY, EXCEEDED_LIMIT
                     status TEXT DEFAULT 'CONFIRMED',           -- CONFIRMED, REVIEWED, DISMISSED
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    input_source TEXT DEFAULT 'webcam',
+                    video_filename TEXT,
+                    video_time_start TEXT,
+                    video_time_end TEXT,
+                    video_duration REAL,
+                    session_id TEXT
                 );
                 """
             )
+            # Safe migration for existing databases created before video support
+            cur = conn.execute("PRAGMA table_info(incidents);")
+            existing_cols = {row["name"] for row in cur.fetchall()}
+            migrations = [
+                ("input_source", "TEXT DEFAULT 'webcam'"),
+                ("video_filename", "TEXT"),
+                ("video_time_start", "TEXT"),
+                ("video_time_end", "TEXT"),
+                ("video_duration", "REAL"),
+                ("session_id", "TEXT"),
+            ]
+            for col_name, col_type in migrations:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE incidents ADD COLUMN {col_name} {col_type};")
+                    logger.info(f"[DB] Migrated incidents table: added column {col_name}")
+
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_incidents_start_time ON incidents(start_time DESC);"
             )
@@ -72,6 +94,12 @@ class IncidentDatabase:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_incidents_type ON incidents(incident_type);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_incidents_input_source ON incidents(input_source);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_incidents_session_id ON incidents(session_id);"
             )
             conn.commit()
             logger.info(f"[DB] Initialized incident database at {self.db_path}")
@@ -95,6 +123,12 @@ class IncidentDatabase:
         status: str = "CONFIRMED",
         camera_id: str = "CAM-01",
         created_at: Optional[str] = None,
+        input_source: str = "webcam",
+        video_filename: Optional[str] = None,
+        video_time_start: Optional[str] = None,
+        video_time_end: Optional[str] = None,
+        video_duration: Optional[float] = None,
+        session_id: Optional[str] = None,
     ) -> bool:
         """Insert a new incident into the database."""
         now_str = created_at or datetime.now().isoformat()
@@ -114,8 +148,9 @@ class IncidentDatabase:
                         duration_seconds, suspicious_objects, object_confidences,
                         recognized_people, has_unknown_person, action_at_event,
                         reason, evidence_video_path, report_path, summary_text,
-                        email_status, status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        email_status, status, created_at, input_source, video_filename,
+                        video_time_start, video_time_end, video_duration, session_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(incident_id) DO UPDATE SET
                         end_time = excluded.end_time,
                         duration_seconds = excluded.duration_seconds,
@@ -129,7 +164,13 @@ class IncidentDatabase:
                         report_path = COALESCE(excluded.report_path, incidents.report_path),
                         summary_text = COALESCE(excluded.summary_text, incidents.summary_text),
                         email_status = excluded.email_status,
-                        status = excluded.status;
+                        status = excluded.status,
+                        input_source = COALESCE(excluded.input_source, incidents.input_source),
+                        video_filename = COALESCE(excluded.video_filename, incidents.video_filename),
+                        video_time_start = COALESCE(excluded.video_time_start, incidents.video_time_start),
+                        video_time_end = COALESCE(excluded.video_time_end, incidents.video_time_end),
+                        video_duration = COALESCE(excluded.video_duration, incidents.video_duration),
+                        session_id = COALESCE(excluded.session_id, incidents.session_id);
                     """,
                     (
                         incident_id,
@@ -150,10 +191,16 @@ class IncidentDatabase:
                         email_status,
                         status,
                         now_str,
+                        input_source,
+                        video_filename,
+                        video_time_start,
+                        video_time_end,
+                        video_duration,
+                        session_id,
                     ),
                 )
                 conn.commit()
-                logger.info(f"[DB] Stored incident record {incident_id}")
+                logger.info(f"[DB] Stored incident record {incident_id} (source={input_source})")
                 return True
             except Exception as e:
                 logger.error(f"[DB] Error inserting incident {incident_id}: {e}")
@@ -176,6 +223,7 @@ class IncidentDatabase:
         status_filter: Optional[str] = None,
         date_from: Optional[str] = None,
         date_to: Optional[str] = None,
+        input_source_filter: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[Dict[str, Any]], int]:
@@ -188,10 +236,10 @@ class IncidentDatabase:
 
         if search:
             query_clauses.append(
-                "(incident_id LIKE ? OR suspicious_objects LIKE ? OR recognized_people LIKE ? OR summary_text LIKE ?)"
+                "(incident_id LIKE ? OR suspicious_objects LIKE ? OR recognized_people LIKE ? OR summary_text LIKE ? OR video_filename LIKE ?)"
             )
             s_param = f"%{search.strip()}%"
-            params.extend([s_param, s_param, s_param, s_param])
+            params.extend([s_param, s_param, s_param, s_param, s_param])
 
         if object_filter:
             query_clauses.append("suspicious_objects LIKE ?")
@@ -204,6 +252,10 @@ class IncidentDatabase:
         if status_filter:
             query_clauses.append("status = ?")
             params.append(status_filter.strip().upper())
+
+        if input_source_filter and input_source_filter.strip().lower() not in ("all", ""):
+            query_clauses.append("input_source = ?")
+            params.append(input_source_filter.strip().lower())
 
         if date_from:
             query_clauses.append("start_time >= ?")
@@ -335,6 +387,12 @@ class IncidentDatabase:
                     email_status="LOCAL_ONLY",
                     status="CONFIRMED",
                     created_at=data.get("start_time"),
+                    input_source=data.get("input_source", "webcam"),
+                    video_filename=data.get("video_filename"),
+                    video_time_start=data.get("video_time_start"),
+                    video_time_end=data.get("video_time_end"),
+                    video_duration=data.get("video_duration"),
+                    session_id=data.get("session_id"),
                 )
                 synced += 1
             except Exception as e:
@@ -357,6 +415,7 @@ class IncidentDatabase:
         d["evidence_available"] = bool(
             d.get("evidence_video_path") and Path(d["evidence_video_path"]).exists()
         )
+        d["input_source"] = d.get("input_source") or "webcam"
         return d
 
 

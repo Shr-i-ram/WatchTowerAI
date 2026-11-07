@@ -18,6 +18,7 @@ export default function IncidentTimeline({ onSelectEvidence }) {
   const [objectFilter, setObjectFilter] = useState('');
   const [personFilter, setPersonFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [inputSourceFilter, setInputSourceFilter] = useState('');
   const [selectedIncident, setSelectedIncident] = useState(null);
   const [totalCount, setTotalCount] = useState(0);
 
@@ -29,6 +30,7 @@ export default function IncidentTimeline({ onSelectEvidence }) {
       if (objectFilter) params.append('object', objectFilter);
       if (personFilter) params.append('person', personFilter);
       if (statusFilter) params.append('status', statusFilter);
+      if (inputSourceFilter) params.append('input_source', inputSourceFilter);
       params.append('page_size', '50');
 
       const res = await fetch(`/api/incidents?${params.toString()}`);
@@ -46,7 +48,7 @@ export default function IncidentTimeline({ onSelectEvidence }) {
 
   useEffect(() => {
     fetchIncidents();
-  }, [objectFilter, personFilter, statusFilter]);
+  }, [objectFilter, personFilter, statusFilter, inputSourceFilter]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -133,6 +135,18 @@ export default function IncidentTimeline({ onSelectEvidence }) {
         </form>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          {/* Input Source Filter */}
+          <select
+            value={inputSourceFilter}
+            onChange={(e) => setInputSourceFilter(e.target.value)}
+            className="input-field"
+            style={{ padding: '0.45rem 0.65rem' }}
+          >
+            <option value="">All Sources</option>
+            <option value="webcam">Live Webcam</option>
+            <option value="uploaded_video">Uploaded Video</option>
+          </select>
+
           {/* Status Filter */}
           <select
             value={statusFilter}
@@ -247,10 +261,26 @@ export default function IncidentTimeline({ onSelectEvidence }) {
                       >
                         {/* Left Details */}
                         <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginBottom: '0.45rem' }}>
-                            <span className="font-mono" style={{ fontSize: '0.9rem', fontWeight: 700, color: '#fff' }}>
-                              {startTimeStr}
-                            </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginBottom: '0.45rem', flexWrap: 'wrap' }}>
+                            {inc.input_source === 'uploaded_video' ? (
+                              <>
+                                <span className="badge badge-purple" style={{ fontSize: '0.7rem' }}>
+                                  UPLOADED VIDEO
+                                </span>
+                                <span className="font-mono" style={{ fontSize: '0.9rem', fontWeight: 700, color: '#38bdf8' }}>
+                                  Video Time: {inc.video_time_start || '00:00:00'} {inc.video_time_end ? `→ ${inc.video_time_end}` : ''}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="font-mono" style={{ fontSize: '0.9rem', fontWeight: 700, color: '#fff' }}>
+                                  {startTimeStr}
+                                </span>
+                                <span className="badge badge-green" style={{ fontSize: '0.7rem' }}>
+                                  LIVE WEBCAM
+                                </span>
+                              </>
+                            )}
                             <span className="badge badge-red" style={{ fontSize: '0.7rem' }}>
                               OBJECT SUSPICION
                             </span>
@@ -265,6 +295,11 @@ export default function IncidentTimeline({ onSelectEvidence }) {
 
                           {/* People observed & duration */}
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                            {inc.input_source === 'uploaded_video' && inc.video_filename && (
+                              <span>
+                                Video File: <strong style={{ color: '#fff' }}>{inc.video_filename}</strong>
+                              </span>
+                            )}
                             <span>
                               Duration: <strong style={{ color: '#fff' }}>{inc.duration_seconds}s</strong>
                             </span>
@@ -363,7 +398,7 @@ export default function IncidentTimeline({ onSelectEvidence }) {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
                   gap: '1rem',
                   background: 'var(--bg-app)',
                   padding: '1rem',
@@ -373,21 +408,43 @@ export default function IncidentTimeline({ onSelectEvidence }) {
               >
                 <div>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
-                    Incident Type
+                    Input Source
                   </div>
-                  <div style={{ fontWeight: 600, color: '#f87171' }}>
-                    {selectedIncident.incident_type || 'OBJECT_SUSPICION'}
+                  <div style={{ fontWeight: 600, color: selectedIncident.input_source === 'uploaded_video' ? '#c084fc' : '#34d399' }}>
+                    {selectedIncident.input_source === 'uploaded_video' ? 'Uploaded Video' : 'Live Webcam'}
                   </div>
                 </div>
 
-                <div>
-                  <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
-                    Start Time
+                {selectedIncident.input_source === 'uploaded_video' ? (
+                  <>
+                    <div>
+                      <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
+                        Video File
+                      </div>
+                      <div className="font-mono" style={{ fontSize: '0.85rem', color: '#fff', wordBreak: 'break-all' }}>
+                        {selectedIncident.video_filename || 'video file'}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
+                        Video Event Time
+                      </div>
+                      <div className="font-mono" style={{ fontSize: '0.9rem', fontWeight: 700, color: '#38bdf8' }}>
+                        {selectedIncident.video_time_start || '00:00:00'} → {selectedIncident.video_time_end || '...'}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
+                      Start Time
+                    </div>
+                    <div className="font-mono" style={{ fontSize: '0.85rem', color: '#fff' }}>
+                      {selectedIncident.start_time || '---'}
+                    </div>
                   </div>
-                  <div className="font-mono" style={{ fontSize: '0.85rem', color: '#fff' }}>
-                    {selectedIncident.start_time || '---'}
-                  </div>
-                </div>
+                )}
 
                 <div>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
@@ -406,6 +463,17 @@ export default function IncidentTimeline({ onSelectEvidence }) {
                     {selectedIncident.status}
                   </div>
                 </div>
+
+                {selectedIncident.input_source === 'uploaded_video' && selectedIncident.start_time && (
+                  <div>
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-dim)', textTransform: 'uppercase' }}>
+                      Analysis Processed At
+                    </div>
+                    <div className="font-mono" style={{ fontSize: '0.75rem', color: 'var(--text-dim)' }}>
+                      {selectedIncident.start_time.replace('T', ' ').substring(0, 19)}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Factual Rationale */}

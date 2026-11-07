@@ -315,6 +315,35 @@ export default function EvidenceLibrary({ selectedIncidentId, onClearSelected })
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', fontSize: '0.825rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.35rem' }}>
+                  <span style={{ color: 'var(--text-dim)' }}>Input Source</span>
+                  <span
+                    className={`badge ${
+                      activeIncident.input_source === 'uploaded_video' ? 'badge-purple' : 'badge-green'
+                    }`}
+                  >
+                    {activeIncident.input_source === 'uploaded_video' ? 'Uploaded Video' : 'Live Webcam'}
+                  </span>
+                </div>
+
+                {activeIncident.input_source === 'uploaded_video' && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.35rem' }}>
+                      <span style={{ color: 'var(--text-dim)' }}>Source Video File</span>
+                      <span className="font-mono" style={{ color: '#fff', maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {activeIncident.video_filename || 'video file'}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.35rem' }}>
+                      <span style={{ color: 'var(--text-dim)' }}>Incident Video Time</span>
+                      <strong className="font-mono" style={{ color: '#38bdf8' }}>
+                        {activeIncident.video_time_start || '00:00:00'} – {activeIncident.video_time_end || '...'}
+                      </strong>
+                    </div>
+                  </>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.35rem' }}>
                   <span style={{ color: 'var(--text-dim)' }}>Detected Object(s)</span>
                   <strong style={{ color: '#f87171' }}>
                     {(activeIncident.suspicious_objects || []).join(', ').toUpperCase()}
@@ -396,16 +425,23 @@ export default function EvidenceLibrary({ selectedIncidentId, onClearSelected })
                     }}
                   >
                     <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
                         <span className="badge badge-red" style={{ fontSize: '0.65rem' }}>
                           {(inc.suspicious_objects || []).join(', ') || 'THREAT'}
                         </span>
                         <span className="font-mono" style={{ fontSize: '0.75rem', color: '#fff' }}>
                           {inc.incident_id}
                         </span>
+                        {inc.input_source === 'uploaded_video' && (
+                          <span className="badge badge-purple" style={{ fontSize: '0.625rem', padding: '1px 5px' }}>
+                            VIDEO
+                          </span>
+                        )}
                       </div>
                       <div style={{ fontSize: '0.725rem', color: 'var(--text-dim)', marginTop: '2px' }}>
-                        {inc.start_time?.replace('T', ' ').substring(0, 19)} • {inc.duration_seconds}s
+                        {inc.input_source === 'uploaded_video' && inc.video_time_start
+                          ? `Video Time: ${inc.video_time_start} • ${inc.duration_seconds}s`
+                          : `${inc.start_time?.replace('T', ' ').substring(0, 19)} • ${inc.duration_seconds}s`}
                       </div>
                     </div>
 

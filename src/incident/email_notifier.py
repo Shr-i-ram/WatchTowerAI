@@ -8,6 +8,7 @@ Handles attachment size limits gracefully.
 
 import logging
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -163,6 +164,7 @@ class IncidentEmailNotifier:
 
     def _build_email_body(self, event: IncidentEvent, summary: str) -> str:
         """Build a structured plain-text email body."""
+        is_video = getattr(event, "input_source", "webcam") == "uploaded_video"
         lines = [
             "=" * 60,
             "  L&T CCTV AI — SECURITY INCIDENT NOTIFICATION",
@@ -170,12 +172,25 @@ class IncidentEmailNotifier:
             "",
             f"Incident ID:       {event.event_id}",
             f"Incident Type:     Suspicious Object Detection",
-            f"Detected Object(s): {', '.join(sorted(event.suspicious_labels))}",
-            f"Start Time:        {event.start_time.strftime('%Y-%m-%d %H:%M:%S')}",
-            f"End Time:          {event.end_time.strftime('%Y-%m-%d %H:%M:%S') if event.end_time else 'Ongoing'}",
-            f"Duration:          {event.duration_seconds:.1f} seconds",
-            "",
         ]
+
+        if is_video:
+            lines.append("Source:            Uploaded Video")
+            lines.append(f"Video File:        {getattr(event, 'video_filename', 'N/A')}")
+            v_start = getattr(event, "video_time_start", None) or event.start_time.strftime("%H:%M:%S")
+            v_end = getattr(event, "video_time_end", None) or (event.end_time.strftime("%H:%M:%S") if event.end_time else "Ongoing")
+            lines.append(f"Video Time:        {v_start} – {v_end}")
+            lines.append(f"Duration:          {event.duration_seconds:.1f} seconds")
+            lines.append(f"Detected Object(s): {', '.join(sorted(event.suspicious_labels))}")
+            lines.append(f"Analysis Time:     {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        else:
+            lines.append("Source:            Live Webcam")
+            lines.append(f"Detected Object(s): {', '.join(sorted(event.suspicious_labels))}")
+            lines.append(f"Start Time:        {event.start_time.strftime('%Y-%m-%d %H:%M:%S')}")
+            lines.append(f"End Time:          {event.end_time.strftime('%Y-%m-%d %H:%M:%S') if event.end_time else 'Ongoing'}")
+            lines.append(f"Duration:          {event.duration_seconds:.1f} seconds")
+
+        lines.append("")
 
         # Confidence details
         if event.label_confidences:

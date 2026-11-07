@@ -48,7 +48,9 @@ export default function SystemHealth({ telemetry }) {
   const storage = health?.storage || {};
   const dbSubsystem = health?.subsystems?.database || {};
   const emailSubsystem = health?.subsystems?.email_service || {};
-  const models = health?.engine?.models || {};
+  const engineInfo = health?.engine || {};
+  const models = engineInfo?.models || {};
+  const isVideoMode = engineInfo?.input_source === 'uploaded_video' || telemetry?.input_source === 'uploaded_video';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -199,37 +201,92 @@ export default function SystemHealth({ telemetry }) {
           </div>
         </div>
 
-        {/* ── Inference Performance ── */}
+        {/* ── Input Source & Inference Performance ── */}
         <div className="card">
           <div className="card-header">
             <div className="card-title">
               <IconVideo size={16} />
-              <span>Camera & Inference</span>
+              <span>{isVideoMode ? 'Video & Inference' : 'Camera & Inference'}</span>
             </div>
-            <span className={`badge ${health?.engine?.is_running ? 'badge-green' : 'badge-gray'}`}>
-              {health?.engine?.is_running ? 'RUNNING' : 'STOPPED'}
+            <span
+              className={`badge ${
+                !engineInfo?.is_running
+                  ? 'badge-gray'
+                  : isVideoMode
+                  ? engineInfo?.status === 'PAUSED'
+                    ? 'badge-yellow'
+                    : 'badge-blue'
+                  : 'badge-green'
+              }`}
+            >
+              {!engineInfo?.is_running
+                ? 'STOPPED'
+                : isVideoMode
+                ? `VIDEO: ${engineInfo?.status || 'PROCESSING'}`
+                : 'CAMERA: ONLINE'}
             </span>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', fontSize: '0.825rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
-              <span style={{ color: 'var(--text-dim)' }}>Stream FPS</span>
-              <span className="font-mono" style={{ color: '#fff', fontWeight: 600 }}>
-                {telemetry?.fps ? telemetry.fps.toFixed(1) : '0.0'}
+              <span style={{ color: 'var(--text-dim)' }}>Input Source</span>
+              <span className={`badge ${isVideoMode ? 'badge-purple' : 'badge-green'}`} style={{ fontSize: '0.7rem' }}>
+                {isVideoMode ? 'Uploaded Video' : 'Live Webcam'}
               </span>
             </div>
+
+            {isVideoMode ? (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
+                  <span style={{ color: 'var(--text-dim)' }}>Video File</span>
+                  <span className="font-mono" style={{ color: '#fff', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {telemetry?.video_info?.filename || 'video file'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
+                  <span style={{ color: 'var(--text-dim)' }}>Processing FPS</span>
+                  <span className="font-mono" style={{ color: '#fff', fontWeight: 600 }}>
+                    {engineInfo?.fps || (telemetry?.fps ? telemetry.fps.toFixed(1) : '0.0')}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
+                  <span style={{ color: 'var(--text-dim)' }}>Native Video FPS</span>
+                  <span className="font-mono" style={{ color: '#38bdf8' }}>
+                    {engineInfo?.video_fps || telemetry?.video_info?.video_fps || 'N/A'} fps
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
+                  <span style={{ color: 'var(--text-dim)' }}>Video Position</span>
+                  <span className="font-mono" style={{ color: '#34d399' }}>
+                    {telemetry?.video_info?.current_position_str || '00:00:00'} / {telemetry?.video_info?.total_duration_str || '00:00:00'}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
+                  <span style={{ color: 'var(--text-dim)' }}>Stream FPS</span>
+                  <span className="font-mono" style={{ color: '#fff', fontWeight: 600 }}>
+                    {telemetry?.fps ? telemetry.fps.toFixed(1) : '0.0'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
+                  <span style={{ color: 'var(--text-dim)' }}>Resolution</span>
+                  <span className="font-mono" style={{ color: '#fff' }}>
+                    {telemetry?.camera?.resolution || '1280x720'}
+                  </span>
+                </div>
+              </>
+            )}
 
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
               <span style={{ color: 'var(--text-dim)' }}>Inference Latency</span>
               <span className="font-mono" style={{ color: '#fff', fontWeight: 600 }}>
                 {telemetry?.latency_ms ? telemetry.latency_ms.toFixed(1) : '0.0'} ms/frame
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #1e293b', paddingBottom: '0.4rem' }}>
-              <span style={{ color: 'var(--text-dim)' }}>Resolution</span>
-              <span className="font-mono" style={{ color: '#fff' }}>
-                {telemetry?.camera?.resolution || '1280x720'}
               </span>
             </div>
 

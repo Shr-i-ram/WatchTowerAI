@@ -7,6 +7,8 @@ import {
   IconActivity,
   IconPlay,
   IconPause,
+  IconCamera,
+  IconFilm,
 } from './Icons';
 
 export default function Header({
@@ -16,6 +18,8 @@ export default function Header({
   onToggleMonitoring,
   telemetry,
   stats,
+  selectedSource = 'webcam',
+  onSelectSource,
 }) {
   const [timeStr, setTimeStr] = useState('');
 
@@ -165,18 +169,111 @@ export default function Header({
           <span>{timeStr}</span>
         </div>
 
-        {/* Live Camera State Indicator */}
+        {/* ── Global Input Source Selector Toolbar ── */}
         <div
-          className={`badge ${monitoringActive ? 'badge-green' : 'badge-gray'}`}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            background: 'rgba(15, 23, 42, 0.85)',
+            padding: '3px 4px',
+            borderRadius: '6px',
+            border: '1px solid var(--border-medium)',
+            gap: '3px',
+          }}
+        >
+          <button
+            onClick={() => onSelectSource && onSelectSource('webcam')}
+            disabled={monitoringActive}
+            title={monitoringActive ? 'Input source cannot be changed while monitoring is running' : 'Switch to Live Webcam Surveillance'}
+            style={{
+              background:
+                selectedSource === 'webcam'
+                  ? 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)'
+                  : 'transparent',
+              color: selectedSource === 'webcam' ? '#fff' : 'var(--text-muted)',
+              border: 'none',
+              padding: '5px 11px',
+              borderRadius: '4px',
+              cursor: monitoringActive ? 'not-allowed' : 'pointer',
+              fontSize: '0.775rem',
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              transition: 'all 0.15s ease',
+              boxShadow: selectedSource === 'webcam' ? '0 1px 4px rgba(2, 132, 199, 0.4)' : 'none',
+            }}
+          >
+            <IconCamera size={13} />
+            <span>Webcam</span>
+          </button>
+          <button
+            onClick={() => onSelectSource && onSelectSource('video')}
+            disabled={monitoringActive}
+            title={monitoringActive ? 'Input source cannot be changed while monitoring is running' : 'Switch to Upload Video Analysis'}
+            style={{
+              background:
+                selectedSource === 'video'
+                  ? 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)'
+                  : 'transparent',
+              color: selectedSource === 'video' ? '#fff' : 'var(--text-muted)',
+              border: 'none',
+              padding: '5px 11px',
+              borderRadius: '4px',
+              cursor: monitoringActive ? 'not-allowed' : 'pointer',
+              fontSize: '0.775rem',
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              transition: 'all 0.15s ease',
+              boxShadow: selectedSource === 'video' ? '0 1px 4px rgba(2, 132, 199, 0.4)' : 'none',
+            }}
+          >
+            <IconFilm size={13} />
+            <span>Upload Video</span>
+          </button>
+        </div>
+
+        {/* Live Input State Indicator */}
+        <div
+          className={`badge ${
+            !monitoringActive
+              ? 'badge-gray'
+              : telemetry?.input_source === 'uploaded_video'
+              ? telemetry?.video_info?.status === 'PAUSED'
+                ? 'badge-amber'
+                : 'badge-blue'
+              : 'badge-green'
+          }`}
           style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
         >
-          <div className={monitoringActive ? 'pulse-indicator' : ''} style={{ width: 6, height: 6 }} />
-          <span>{monitoringActive ? 'CAMERA ONLINE' : 'MONITORING IDLE'}</span>
+          <div
+            className={
+              monitoringActive && telemetry?.video_info?.status !== 'PAUSED' ? 'pulse-indicator' : ''
+            }
+            style={{ width: 6, height: 6 }}
+          />
+          <span>
+            {!monitoringActive
+              ? 'MONITORING IDLE'
+              : telemetry?.input_source === 'uploaded_video'
+              ? telemetry?.video_info?.status === 'PAUSED'
+                ? 'VIDEO PAUSED'
+                : 'VIDEO PROCESSING'
+              : 'CAMERA ONLINE'}
+          </span>
         </div>
 
         {/* Start / Stop Toggle Button */}
         <button
-          onClick={onToggleMonitoring}
+          onClick={() => {
+            if (!monitoringActive && selectedSource === 'video') {
+              setActiveTab('live');
+            } else {
+              onToggleMonitoring();
+            }
+          }}
           className={`btn ${monitoringActive ? 'btn-danger' : 'btn-success'}`}
           style={{ minWidth: '140px' }}
         >
@@ -184,6 +281,11 @@ export default function Header({
             <>
               <IconPause size={14} />
               <span>Stop Monitoring</span>
+            </>
+          ) : selectedSource === 'video' ? (
+            <>
+              <IconFilm size={14} />
+              <span>Video Analysis</span>
             </>
           ) : (
             <>

@@ -28,6 +28,7 @@ def list_incidents(
     status: Optional[str] = Query(None, description="Filter by status (CONFIRMED, REVIEWED, DISMISSED)"),
     date_from: Optional[str] = Query(None, description="Start date ISO string"),
     date_to: Optional[str] = Query(None, description="End date ISO string"),
+    input_source: Optional[str] = Query(None, description="Filter by input source (all, webcam, uploaded_video)"),
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(20, ge=1, le=100, description="Items per page"),
 ):
@@ -40,6 +41,7 @@ def list_incidents(
         status_filter=status,
         date_from=date_from,
         date_to=date_to,
+        input_source_filter=input_source,
         limit=page_size,
         offset=offset,
     )

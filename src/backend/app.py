@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.backend.database import db
@@ -76,6 +76,19 @@ app.include_router(ws_router)
 
 # ── Mount Frontend Static Assets ───────────────────────────────────────────
 if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
+    @app.get("/")
+    @app.get("/index.html")
+    def serve_index():
+        """Serve index.html with anti-caching headers to guarantee fresh bundle delivery."""
+        return FileResponse(
+            str(FRONTEND_DIST / "index.html"),
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
+
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")
 else:
     @app.get("/")

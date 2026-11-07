@@ -51,10 +51,29 @@ class IncidentEvent:
     report_path: Optional[str] = None
     summary_text: Optional[str] = None
 
-    def finalize(self, end_time: Optional[datetime] = None):
+    # Source & video timeline tracking
+    input_source: str = "webcam"
+    video_filename: Optional[str] = None
+    video_time_start: Optional[str] = None
+    video_time_end: Optional[str] = None
+    video_duration: float = 0.0
+    session_id: Optional[str] = None
+    _start_video_seconds: Optional[float] = None
+
+    def finalize(
+        self,
+        end_time: Optional[datetime] = None,
+        video_time_str: Optional[str] = None,
+        video_time_seconds: Optional[float] = None,
+    ):
         """Mark this event as finalized."""
         self.end_time = end_time or datetime.now()
-        self.duration_seconds = (self.end_time - self.start_time).total_seconds()
+        if self.input_source == "uploaded_video" and video_time_seconds is not None and self._start_video_seconds is not None:
+            self.video_time_end = video_time_str or self.end_time.strftime("%H:%M:%S")
+            self.video_duration = max(0.0, video_time_seconds - self._start_video_seconds)
+            self.duration_seconds = self.video_duration
+        else:
+            self.duration_seconds = (self.end_time - self.start_time).total_seconds()
         self.is_active = False
 
     def to_dict(self) -> dict:
@@ -71,6 +90,12 @@ class IncidentEvent:
             "video_clip_path": self.video_clip_path,
             "report_path": self.report_path,
             "summary_text": self.summary_text,
+            "input_source": self.input_source,
+            "video_filename": self.video_filename,
+            "video_time_start": self.video_time_start,
+            "video_time_end": self.video_time_end,
+            "video_duration": round(self.video_duration, 1),
+            "session_id": self.session_id,
         }
 
 
@@ -112,13 +137,20 @@ class IncidentManager:
         label_confidences: Optional[Dict[str, float]] = None,
         observed_identities: Optional[Set[str]] = None,
         has_unknown_person: bool = False,
+        current_time: Optional[datetime] = None,
+        video_time_str: Optional[str] = None,
+        video_time_seconds: Optional[float] = None,
+        input_source: str = "webcam",
+        video_filename: Optional[str] = None,
+        session_id: Optional[str] = None,
+        source_fps: float = VIDEO_FPS,
     ) -> Optional[IncidentEvent]:
         """
         Update the incident manager with the latest detection state.
 
         Returns a finalized IncidentEvent if one was just completed, else None.
         """
-        now = datetime.now()
+        now = current_time or datetime.now()
         has_suspicious = len(confirmed_suspicious_labels) > 0
 
         if has_suspicious:
@@ -126,13 +158,24 @@ class IncidentManager:
             if self._current_event is None:
                 # Start a new event
                 self._event_counter += 1
-                event_id = f"INC-{now.strftime('%Y%m%d-%H%M%S')}-{self._event_counter:03d}"
+                if input_source == "uploaded_video":
+                    event_id = f"INC-VID-{datetime.now().strftime('%Y%m%d')}-{self._event_counter:03d}"
+                else:
+                    event_id = f"INC-{now.strftime('%Y%m%d-%H%M%S')}-{self._event_counter:03d}"
+
                 self._current_event = IncidentEvent(
                     event_id=event_id,
                     start_time=now,
                     last_suspicious_frame=frame_num,
+                    input_source=input_source,
+                    video_filename=video_filename,
+                    video_time_start=video_time_str or now.strftime("%H:%M:%S"),
+                    session_id=session_id,
+                    _start_video_seconds=video_time_seconds if video_time_seconds is not None else 0.0,
                 )
-                logger.info(f"[INCIDENT] Event started: {event_id}")
+                logger.info(
+                    f"[INCIDENT] Event started: {event_id} (source={input_source}, time={video_time_str or now.strftime('%H:%M:%S')})"
+                )
 
             # Update the active event
             evt = self._current_event
@@ -155,31 +198,48 @@ class IncidentManager:
         elif self._current_event is not None:
             # ── No suspicious objects this frame, but event is active ─────
             frames_since = frame_num - self._last_suspicious_frame
-            grace_frames = int(self.grace_period_seconds * VIDEO_FPS)
+            effective_fps = source_fps if (source_fps and source_fps > 0) else VIDEO_FPS
+            grace_frames = int(self.grace_period_seconds * effective_fps)
 
             if frames_since >= grace_frames:
                 # Grace period expired — finalize
-                finalized = self._finalize_current(now)
+                finalized = self._finalize_current(now, video_time_str, video_time_seconds)
                 return finalized
 
         return None
 
-    def _finalize_current(self, now: datetime) -> IncidentEvent:
+    def _finalize_current(
+        self,
+        now: datetime,
+        video_time_str: Optional[str] = None,
+        video_time_seconds: Optional[float] = None,
+    ) -> IncidentEvent:
         """Finalize the current event and return it."""
         evt = self._current_event
-        evt.finalize(now)
+        evt.finalize(now, video_time_str=video_time_str, video_time_seconds=video_time_seconds)
         self.completed_events.append(evt)
         self._current_event = None
+        timing_info = (
+            f"video time: {evt.video_time_start} - {evt.video_time_end}"
+            if evt.input_source == "uploaded_video"
+            else f"wall time: {evt.start_time.strftime('%H:%M:%S')}"
+        )
         logger.info(
             f"[INCIDENT] Event finalized: {evt.event_id} "
-            f"({evt.duration_seconds:.1f}s, labels={evt.suspicious_labels})"
+            f"({evt.duration_seconds:.1f}s, {timing_info}, labels={evt.suspicious_labels})"
         )
         return evt
 
-    def finalize_active(self) -> Optional[IncidentEvent]:
-        """Force-finalize any active event (used during application shutdown)."""
+    def finalize_active(
+        self,
+        current_time: Optional[datetime] = None,
+        video_time_str: Optional[str] = None,
+        video_time_seconds: Optional[float] = None,
+    ) -> Optional[IncidentEvent]:
+        """Force-finalize any active event (used during EOF or application shutdown)."""
         if self._current_event is not None:
-            return self._finalize_current(datetime.now())
+            now = current_time or datetime.now()
+            return self._finalize_current(now, video_time_str, video_time_seconds)
         return None
 
     def save_event_report(self, event: IncidentEvent, incidents_dir: Path):

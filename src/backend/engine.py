@@ -18,6 +18,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ from src.action.config import (
 from src.action.inference import ActionRecognizer, TemporalActionState
 from src.backend.database import db
 from src.backend.health import health_collector
+from src.camera.input_source import InputFrame, InputSource, VideoFileInput, WebcamInput, format_hhmmss
 from src.camera.webcam import FPSCounter, WebcamCapture
 from src.detection.person_detector import PersonDetector
 from src.face.face_detector import FaceDetector
@@ -105,9 +107,27 @@ class MonitoringEngine:
 
         # Engine state flags
         self.is_running = False
+        self.input_source_mode: str = "webcam"
+        self.active_input_source: Optional[InputSource] = None
+        self.active_session_id: Optional[str] = None
+        self.session_summary: Optional[Dict[str, Any]] = None
+
         self.camera_index = DEFAULT_CAMERA_INDEX
         self.camera_width = DEFAULT_CAMERA_WIDTH
         self.camera_height = DEFAULT_CAMERA_HEIGHT
+
+        # Video file state & controls
+        self._video_path: Optional[Path] = None
+        self._video_filename: Optional[str] = None
+        self._is_paused = False
+        self._seek_requested_seconds: Optional[float] = None
+
+        # Session metrics for completion summary
+        self._session_incidents_count = 0
+        self._session_evidence_count = 0
+        self._session_emails_count = 0
+        self._session_observed_objects: Set[str] = set()
+        self._session_observed_identities: Set[str] = set()
 
         # Latency & FPS metrics
         self.current_fps = 0.0
@@ -146,6 +166,8 @@ class MonitoringEngine:
         return {
             "timestamp": datetime.now().isoformat(),
             "monitoring_active": self.is_running,
+            "input_source": getattr(self, "input_source_mode", "webcam"),
+            "session_id": getattr(self, "active_session_id", None),
             "fps": 0.0,
             "latency_ms": 0.0,
             "camera": {
@@ -153,6 +175,7 @@ class MonitoringEngine:
                 "index": self.camera_index,
                 "resolution": f"{self.camera_width}x{self.camera_height}",
             },
+            "video_info": None,
             "persons": [],
             "objects": [],
             "action": {
@@ -241,7 +264,11 @@ class MonitoringEngine:
                 self.model_status["unidepth_spatial"] = f"UNAVAILABLE ({e})"
 
     def start(self, camera_index: Optional[int] = None) -> bool:
-        """Start the monitoring thread."""
+        """Alias for start_webcam to maintain full backward compatibility."""
+        return self.start_webcam(camera_index=camera_index)
+
+    def start_webcam(self, camera_index: Optional[int] = None) -> bool:
+        """Start the webcam monitoring thread."""
         with self._lock:
             if self.is_running:
                 logger.info("[ENGINE] Monitoring loop is already running.")
@@ -250,18 +277,120 @@ class MonitoringEngine:
             if camera_index is not None:
                 self.camera_index = camera_index
 
+            self.input_source_mode = "webcam"
+            self._video_path = None
+            self._video_filename = None
+            self._is_paused = False
+            self._seek_requested_seconds = None
+            self.session_summary = None
+            self.active_session_id = f"webcam_{int(time.time())}_{uuid.uuid4().hex[:8]}"
+
+            self._session_incidents_count = 0
+            self._session_evidence_count = 0
+            self._session_emails_count = 0
+            self._session_observed_objects = set()
+            self._session_observed_identities = set()
+
             self._stop_event.clear()
             self.is_running = True
             self.start_time = time.time()
             self._latest_telemetry["monitoring_active"] = True
+            self._latest_telemetry["input_source"] = "webcam"
+            self._latest_telemetry["session_id"] = self.active_session_id
             self._latest_telemetry["camera"]["online"] = True
+            self._latest_telemetry["video_info"] = None
+
             self._thread = threading.Thread(
                 target=self._monitoring_loop,
-                name="CCTV-Monitoring-Thread",
+                name="CCTV-WebcamMonitoring-Thread",
                 daemon=True,
             )
             self._thread.start()
-            logger.info(f"[ENGINE] Monitoring engine started on camera {self.camera_index}")
+            logger.info(f"[ENGINE] Monitoring engine started on webcam {self.camera_index} (session={self.active_session_id})")
+            return True
+
+    def start_video(self, video_path: Path, filename: Optional[str] = None) -> bool:
+        """Start the uploaded video monitoring thread."""
+        with self._lock:
+            if self.is_running:
+                logger.warning("[ENGINE] A monitoring session is already active. Stop it before starting another video.")
+                return False
+
+            self.input_source_mode = "uploaded_video"
+            self._video_path = Path(video_path)
+            self._video_filename = filename or self._video_path.name
+            self._is_paused = False
+            self._seek_requested_seconds = None
+            self.session_summary = None
+            self.active_session_id = f"video_{int(time.time())}_{uuid.uuid4().hex[:8]}"
+
+            self._session_incidents_count = 0
+            self._session_evidence_count = 0
+            self._session_emails_count = 0
+            self._session_observed_objects = set()
+            self._session_observed_identities = set()
+
+            self._stop_event.clear()
+            self.is_running = True
+            self.start_time = time.time()
+            self._latest_telemetry["monitoring_active"] = True
+            self._latest_telemetry["input_source"] = "uploaded_video"
+            self._latest_telemetry["session_id"] = self.active_session_id
+            self._latest_telemetry["camera"]["online"] = False
+            self._latest_telemetry["video_info"] = {
+                "filename": self._video_filename,
+                "status": "PROCESSING",
+                "duration_seconds": 0.0,
+                "current_position_seconds": 0.0,
+                "current_position_str": "00:00:00",
+                "total_duration_str": "00:00:00",
+                "progress_percent": 0.0,
+                "video_fps": 0.0,
+                "processing_fps": 0.0,
+            }
+
+            self._thread = threading.Thread(
+                target=self._monitoring_loop,
+                name="CCTV-VideoMonitoring-Thread",
+                daemon=True,
+            )
+            self._thread.start()
+            logger.info(f"[ENGINE] Video monitoring started for {self._video_filename} (session={self.active_session_id})")
+            return True
+
+    def pause(self) -> bool:
+        """Pause video processing."""
+        with self._lock:
+            if not self.is_running or self.input_source_mode != "uploaded_video":
+                return False
+            self._is_paused = True
+            if self.active_input_source:
+                self.active_input_source.pause()
+            if self._latest_telemetry.get("video_info"):
+                self._latest_telemetry["video_info"]["status"] = "PAUSED"
+            logger.info("[ENGINE] Video monitoring paused.")
+            return True
+
+    def resume(self) -> bool:
+        """Resume video processing."""
+        with self._lock:
+            if not self.is_running or self.input_source_mode != "uploaded_video":
+                return False
+            self._is_paused = False
+            if self.active_input_source:
+                self.active_input_source.resume()
+            if self._latest_telemetry.get("video_info"):
+                self._latest_telemetry["video_info"]["status"] = "PROCESSING"
+            logger.info("[ENGINE] Video monitoring resumed.")
+            return True
+
+    def seek(self, position_seconds: float) -> bool:
+        """Seek video processing to position in seconds."""
+        with self._lock:
+            if not self.is_running or self.input_source_mode != "uploaded_video":
+                return False
+            self._seek_requested_seconds = max(0.0, position_seconds)
+            logger.info(f"[ENGINE] Video seek requested to {position_seconds:.1f}s")
             return True
 
     def stop(self) -> bool:
@@ -281,6 +410,8 @@ class MonitoringEngine:
         with self._lock:
             self._latest_telemetry["monitoring_active"] = False
             self._latest_telemetry["camera"]["online"] = False
+            if self._latest_telemetry.get("video_info"):
+                self._latest_telemetry["video_info"]["status"] = "STOPPED"
 
         logger.info("[ENGINE] Monitoring engine stopped.")
         return True
@@ -320,27 +451,41 @@ class MonitoringEngine:
     def _monitoring_loop(self) -> None:
         """
         Background inference loop reproducing webcam_demo.py logic with
-        WebSocket and database integration.
+        WebSocket and database integration, supporting abstract input sources.
         """
         self.load_models()
 
-        # Open webcam
-        webcam = WebcamCapture(
-            camera_index=self.camera_index,
-            width=self.camera_width,
-            height=self.camera_height,
-        )
+        if self.input_source_mode == "uploaded_video" and self._video_path:
+            input_source = VideoFileInput(
+                video_path=self._video_path,
+                filename=self._video_filename,
+                pace_playback=True,
+            )
+        else:
+            input_source = WebcamInput(
+                camera_index=self.camera_index,
+                width=self.camera_width,
+                height=self.camera_height,
+            )
 
-        if not webcam.open():
-            logger.error(f"[ENGINE] Could not open camera {self.camera_index}")
+        with self._lock:
+            self.active_input_source = input_source
+
+        if not input_source.open():
+            logger.error(f"[ENGINE] Could not open input source: {input_source.source_name}")
             with self._lock:
                 self.is_running = False
+                self.active_input_source = None
                 self._latest_telemetry["camera"]["online"] = False
+                self._latest_telemetry["monitoring_active"] = False
+                if self._latest_telemetry.get("video_info"):
+                    self._latest_telemetry["video_info"]["status"] = "ERROR"
             return
 
-        logger.info("[ENGINE] Camera feed opened successfully.")
+        logger.info(f"[ENGINE] Input source opened successfully: {input_source.source_name}")
 
         # Initialize tracking, sessions, buffers, incident manager
+        source_fps_int = max(1, round(input_source.fps))
         fps_counter = FPSCounter()
         frame_count = 0
         last_refresh: Dict[int, int] = {}
@@ -370,23 +515,51 @@ class MonitoringEngine:
 
         # Stage 6: Incident components
         incident_mgr = IncidentManager()
-        video_buffer = RollingVideoBuffer()
-        clip_generator = IncidentClipGenerator()
+        video_buffer = RollingVideoBuffer(fps=source_fps_int)
+        clip_generator = IncidentClipGenerator(fps=source_fps_int)
         summary_generator = IncidentSummaryGenerator()
         email_notifier = IncidentEmailNotifier()
         pending_incident_event: Optional[IncidentEvent] = None
 
+        last_timestamp_dt: datetime = datetime.now()
+        last_timestamp_str: str = "00:00:00"
+        last_timestamp_sec: float = 0.0
+
         try:
             while not self._stop_event.is_set():
+                if self._is_paused:
+                    time.sleep(0.04)
+                    continue
+
+                if self._seek_requested_seconds is not None:
+                    target_sec = self._seek_requested_seconds
+                    self._seek_requested_seconds = None
+                    input_source.seek(target_sec)
+                    action_buffer.clear()
+                    action_state = TemporalActionState()
+                    object_alert_state = ObjectAlertState()
+                    current_object_detections.clear()
+                    confirmed_suspicious.clear()
+                    last_refresh.clear()
+                    cached_matches.clear()
+
                 loop_start = time.perf_counter()
 
-                success, frame = webcam.read()
-                if not success or frame is None:
+                success, in_frame = input_source.read()
+                if not success or in_frame is None:
+                    if input_source.is_eof:
+                        logger.info(f"[ENGINE] Video source reached EOF: {input_source.source_name}")
+                        break
                     time.sleep(0.01)
                     continue
 
+                frame = in_frame.frame
+                frame_count = in_frame.frame_number
+                last_timestamp_dt = in_frame.timestamp_datetime
+                last_timestamp_str = in_frame.timestamp_str
+                last_timestamp_sec = in_frame.timestamp_seconds
+
                 fps = fps_counter.update()
-                frame_count += 1
                 self.frame_count = frame_count
 
                 # ── Stage 1 + 3: Person Detection + BoT-SORT Tracking ─────
@@ -575,6 +748,13 @@ class MonitoringEngine:
                             label_confidences=label_confs if label_confs else None,
                             observed_identities=observed_ids if observed_ids else None,
                             has_unknown_person=has_unknown,
+                            current_time=last_timestamp_dt,
+                            video_time_str=last_timestamp_str,
+                            video_time_seconds=last_timestamp_sec,
+                            input_source=input_source.source_type,
+                            video_filename=input_source.source_name if input_source.source_type == "uploaded_video" else None,
+                            session_id=self.active_session_id,
+                            source_fps=input_source.fps,
                         )
 
                         if incident_mgr.is_event_active and not video_buffer.is_recording:
@@ -683,10 +863,24 @@ class MonitoringEngine:
                     num_active_sessions=session_mgr.active_count,
                 )
 
+                # Top-right video position HUD if in uploaded-video mode
+                if input_source.source_type == "uploaded_video":
+                    total_dur_str = format_hhmmss(input_source.duration_seconds or 0.0)
+                    time_badge_text = f"VIDEO: {last_timestamp_str} / {total_dur_str}"
+                    (tw_b, th_b), _ = cv2.getTextSize(time_badge_text, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+                    bx = frame.shape[1] - tw_b - 20
+                    by = 10
+                    cv2.rectangle(annotated, (bx, by), (bx + tw_b + 12, by + th_b + 12), (0, 0, 0), -1)
+                    cv2.rectangle(annotated, (bx, by), (bx + tw_b + 12, by + th_b + 12), (56, 189, 248), 1)
+                    cv2.putText(
+                        annotated, time_badge_text, (bx + 6, by + th_b + 4),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (56, 189, 248), 1, cv2.LINE_AA,
+                    )
+
                 # ── Buffer Management & Incident Finalization ──────────────
-                video_buffer.push(annotated)
+                video_buffer.push(annotated, timestamp=last_timestamp_sec)
                 if video_buffer.is_recording:
-                    video_buffer.push_event_frame(annotated)
+                    video_buffer.push_event_frame(annotated, timestamp=last_timestamp_sec)
 
                 if video_buffer.is_post_event_complete:
                     recording = video_buffer.finalize_event()
@@ -784,21 +978,46 @@ class MonitoringEngine:
                         }
                         if incident_mgr.active_event:
                             active_alert_payload["event_id"] = incident_mgr.active_event.event_id
-                            active_alert_payload["duration_seconds"] = round(
-                                (datetime.now() - incident_mgr.active_event.start_time).total_seconds(),
-                                1,
-                            )
+                            if input_source.source_type == "uploaded_video":
+                                start_sec = getattr(incident_mgr.active_event, "_start_video_seconds", 0.0) or 0.0
+                                active_alert_payload["duration_seconds"] = round(max(0.0, last_timestamp_sec - start_sec), 1)
+                            else:
+                                active_alert_payload["duration_seconds"] = round(
+                                    (datetime.now() - incident_mgr.active_event.start_time).total_seconds(),
+                                    1,
+                                )
+
+                    video_info_payload = None
+                    if input_source.source_type == "uploaded_video":
+                        total_sec = input_source.duration_seconds or 0.0
+                        prog_pct = round((last_timestamp_sec / total_sec * 100), 1) if total_sec > 0 else 0.0
+                        video_info_payload = {
+                            "filename": input_source.source_name,
+                            "status": "PAUSED" if self._is_paused else "PROCESSING",
+                            "duration_seconds": round(total_sec, 1),
+                            "current_position_seconds": round(last_timestamp_sec, 1),
+                            "current_position_str": last_timestamp_str,
+                            "total_duration_str": format_hhmmss(total_sec),
+                            "progress_percent": min(100.0, max(0.0, prog_pct)),
+                            "video_fps": round(input_source.fps, 1),
+                            "processing_fps": round(fps, 1),
+                            "total_frames": input_source.total_frames or 0,
+                            "current_frame": frame_count,
+                        }
 
                     telemetry = {
-                        "timestamp": datetime.now().isoformat(),
+                        "timestamp": last_timestamp_dt.isoformat() if input_source.source_type == "uploaded_video" else datetime.now().isoformat(),
                         "monitoring_active": True,
+                        "input_source": input_source.source_type,
+                        "session_id": self.active_session_id,
                         "fps": round(fps, 1),
                         "latency_ms": round(latency_ms, 1),
                         "camera": {
-                            "online": True,
+                            "online": input_source.source_type == "webcam",
                             "index": self.camera_index,
                             "resolution": f"{frame.shape[1]}x{frame.shape[0]}",
                         },
+                        "video_info": video_info_payload,
                         "persons": persons_payload,
                         "objects": objects_payload,
                         "action": {
@@ -827,14 +1046,18 @@ class MonitoringEngine:
             logger.error(f"[ENGINE] Fatal error in monitoring loop: {e}", exc_info=True)
 
         finally:
-            logger.info("[ENGINE] Finalizing monitoring sessions and releasing camera...")
+            logger.info("[ENGINE] Finalizing monitoring sessions and releasing input source...")
             active = list(session_mgr.active_sessions.values())
             monitor_log.finalize(active)
             session_mgr.finalize_all()
             if session_mgr.completed_sessions:
                 monitor_log.save_sessions_bulk(session_mgr.completed_sessions)
 
-            finalized = incident_mgr.finalize_active()
+            finalized = incident_mgr.finalize_active(
+                current_time=last_timestamp_dt,
+                video_time_str=last_timestamp_str,
+                video_time_seconds=last_timestamp_sec,
+            )
             evt_to_process = finalized or pending_incident_event
             if evt_to_process is not None and evt_to_process.report_path is None:
                 recording = video_buffer.finalize_event()
@@ -849,11 +1072,36 @@ class MonitoringEngine:
                         current_action=current_action if stage2_active else "Stand",
                     )
 
-            webcam.close()
+            is_video_eof = input_source.source_type == "uploaded_video" and input_source.is_eof
+            if is_video_eof:
+                total_duration = format_hhmmss(input_source.duration_seconds or 0.0)
+                summary_data = {
+                    "filename": input_source.source_name,
+                    "session_id": self.active_session_id,
+                    "duration": total_duration,
+                    "duration_seconds": input_source.duration_seconds or 0.0,
+                    "incidents_count": self._session_incidents_count,
+                    "evidence_count": self._session_evidence_count,
+                    "emails_sent": self._session_emails_count,
+                    "suspicious_objects": sorted(list(self._session_observed_objects)),
+                    "observed_people": sorted(list(self._session_observed_identities - {"UNKNOWN"})),
+                    "completed_at": datetime.now().isoformat(),
+                }
+                self.session_summary = summary_data
+                self._broadcast_telemetry({
+                    "type": "VIDEO_COMPLETED",
+                    "summary": summary_data,
+                })
+                logger.info(f"[ENGINE] Video session completed: {summary_data}")
+
+            input_source.close()
             with self._lock:
                 self.is_running = False
+                self.active_input_source = None
                 self._latest_telemetry["monitoring_active"] = False
                 self._latest_telemetry["camera"]["online"] = False
+                if self._latest_telemetry.get("video_info"):
+                    self._latest_telemetry["video_info"]["status"] = "COMPLETED" if is_video_eof else "STOPPED"
 
     def _handle_finalized_incident(
         self,
@@ -908,8 +1156,20 @@ class MonitoringEngine:
                 summary_text=summary,
                 email_status=initial_email_status,
                 status="CONFIRMED",
-                camera_id="CAM-01",
+                camera_id="CAM-01" if getattr(event, "input_source", "webcam") == "webcam" else "VIDEO-FILE",
+                input_source=getattr(event, "input_source", "webcam"),
+                video_filename=getattr(event, "video_filename", None),
+                video_time_start=getattr(event, "video_time_start", None),
+                video_time_end=getattr(event, "video_time_end", None),
+                video_duration=getattr(event, "video_duration", None),
+                session_id=getattr(event, "session_id", None),
             )
+            self._session_incidents_count += 1
+            if video_path:
+                self._session_evidence_count += 1
+            self._session_observed_objects.update(event.suspicious_labels)
+            self._session_observed_identities.update(event.observed_identities)
+
             logger.info(f"[ENGINE] Finalized incident {event.event_id} committed to database.")
 
             # Broadcast incident event to WS listeners immediately
@@ -920,6 +1180,9 @@ class MonitoringEngine:
                     "objects": list(event.suspicious_labels),
                     "duration": event.duration_seconds,
                     "evidence_path": video_path,
+                    "input_source": getattr(event, "input_source", "webcam"),
+                    "video_time_start": getattr(event, "video_time_start", None),
+                    "video_time_end": getattr(event, "video_time_end", None),
                 }
             )
 
@@ -930,6 +1193,8 @@ class MonitoringEngine:
                         success = email_notifier.send_incident_email(event, summary, video_path)
                         final_status = "SENT" if success else "FAILED"
                         db.update_incident_email_status(event.event_id, final_status)
+                        if success:
+                            self._session_emails_count += 1
                         logger.info(f"[ENGINE] Incident {event.event_id} email status updated to {final_status}.")
                     except Exception as email_err:
                         logger.error(f"[ENGINE] Background email dispatch failed: {email_err}")
